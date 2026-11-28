@@ -305,8 +305,15 @@ async function backfillSingleLocalKey(localKey: string, userId: number): Promise
             if (currentCloudUserId() !== userId) return null;
             let blob: Blob | null = null;
             if (localKey.startsWith("image:")) {
-                const { getImageBlob } = await import("@/services/image-storage");
+                const { getImageBlob, seedCloudImageCache } = await import("@/services/image-storage");
                 blob = await getImageBlob(localKey);
+                if (!blob || blob.size <= 0 || currentCloudUserId() !== userId) return null;
+                const { kind, mimeType } = normalizeCloudMedia(localKey, blob);
+                const objectKey = await uploadToCloud(blob, kind, mimeType, { local_key: localKey });
+                if (!isOwnedObjectKey(objectKey, userId) || currentCloudUserId() !== userId) return null;
+                await recordObjectKey(localKey, objectKey, userId);
+                void seedCloudImageCache(objectKey, blob, localKey);
+                return objectKey;
             } else {
                 const { getMediaBlob } = await import("@/services/file-storage");
                 blob = await getMediaBlob(localKey);

@@ -24,9 +24,11 @@ function usableFallbackUrl(url?: string): string | undefined {
 }
 
 /**
- * Pick the first valid media node (image or video, strictly in node order) as the canvas cover preview.
+ * 优先选第一个有效图片节点作为画布封面（体积极小且可走本地 WebP 缩略图缓存）；
+ * 整个画布都没有图片节点时，才回退到第一个有效视频节点，避免列表页无谓拉取视频流。
  */
 export function pickProjectCover(project: Pick<CanvasProject, "nodes">): CanvasProjectCover | null {
+    let firstVideo: CanvasProjectCover | null = null;
     for (const node of project.nodes || []) {
         if (node.type === CanvasNodeType.Image) {
             const images = node.metadata?.images;
@@ -46,13 +48,13 @@ export function pickProjectCover(project: Pick<CanvasProject, "nodes">): CanvasP
                 const fallbackUrl = usableFallbackUrl(node.metadata?.content);
                 if (storageKey || fallbackUrl) return { kind: "image", storageKey, fallbackUrl };
             }
-        } else if (node.type === CanvasNodeType.Video) {
+        } else if (!firstVideo && node.type === CanvasNodeType.Video) {
             if (!isUnavailableStatus(node.metadata?.status)) {
                 const storageKey = cleanStorageKey(node.metadata?.storageKey);
                 const fallbackUrl = usableFallbackUrl(node.metadata?.content);
-                if (storageKey || fallbackUrl) return { kind: "video", storageKey, fallbackUrl };
+                if (storageKey || fallbackUrl) firstVideo = { kind: "video", storageKey, fallbackUrl };
             }
         }
     }
-    return null;
+    return firstVideo;
 }

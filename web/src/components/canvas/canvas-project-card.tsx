@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Download, Image as ImageIcon, Pencil, Play, Trash2, X } from "lucide-react";
+import { Check, Download, Image as ImageIcon, Pencil, Play, Trash2, Video, X } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button, Input } from "antd";
 import { useTranslation } from "react-i18next";
@@ -8,7 +8,7 @@ import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-s
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { pushProjectToCloud } from "@/services/canvas-cloud-sync";
 import { resolveVideoPreview } from "@/services/file-storage";
-import { ensureImagePreview, previewUrlFor, resolveImageUrl } from "@/services/image-storage";
+import { ensureCloudImageCached, ensureImagePreview, previewUrlFor, resolveImageUrl } from "@/services/image-storage";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { pickProjectCover } from "@/lib/canvas/canvas-project-cover";
 import { hasAgentUrlBootstrap } from "@/lib/agent/agent-url-bootstrap";
@@ -81,6 +81,14 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                 }
                 const resolved = await resolveImageUrl(cover.storageKey, cover.fallbackUrl || "");
                 if (cancelled) return;
+                if (resolved && cover.storageKey?.startsWith("media/") && /^https?:\/\//i.test(resolved)) {
+                    const cachedBlobUrl = await ensureCloudImageCached(cover.storageKey, resolved);
+                    if (cancelled) return;
+                    const thumb = previewUrlFor(cover.storageKey);
+                    const finalUrl = thumb || cachedBlobUrl || resolved;
+                    setPreview({ status: "ready", imgSrc: finalUrl, usedThumbnail: Boolean(thumb) });
+                    return;
+                }
                 setPreview(resolved ? { status: "ready", imgSrc: resolved, usedThumbnail: false } : { status: "error" });
                 return;
             }
@@ -89,10 +97,11 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
             if (cancelled) return;
             if (posterUrl) {
                 setPreview({ status: "ready", imgSrc: posterUrl });
-            } else if (videoUrl) {
+            } else if (videoUrl && videoUrl.startsWith("blob:")) {
                 setPreview({ status: "ready", videoSrc: videoUrl.includes("#") ? videoUrl : `${videoUrl}#t=0.1` });
             } else {
-                setPreview({ status: "error" });
+                // 远程视频无本地首帧缓存时直接展示静态占位，避免 /canvas 列表页向 COS 拉取视频流。
+                setPreview({ status: "ready" });
             }
         })();
 
@@ -160,12 +169,16 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                         <video src={preview.videoSrc} preload="metadata" muted playsInline onError={() => setPreview({ status: "error" })} className="pointer-events-none h-full w-full object-cover" />
                     ) : cover && (preview.status === "loading" || preview.status === "idle") ? (
                         <div className="h-full w-full animate-pulse bg-stone-200/80 dark:bg-white/10" />
+                    ) : cover?.kind === "video" && preview.status === "ready" ? (
+                        <div className="flex h-full w-full items-center justify-center bg-stone-900/80 text-stone-300">
+                            <Video className="size-5 opacity-75" />
+                        </div>
                     ) : (
                         <div className="flex h-full w-full items-center justify-center text-stone-400/75 dark:text-stone-500">
                             <ImageIcon className="size-5" />
                         </div>
                     )}
-                    {cover?.kind === "video" && preview.status === "ready" ? (
+                    {cover?.kind === "video" && preview.status === "ready" && (preview.imgSrc || preview.videoSrc) ? (
                         <span className="pointer-events-none absolute bottom-1.5 right-1.5 flex size-5 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
                             <Play className="size-2.5 fill-current" />
                         </span>

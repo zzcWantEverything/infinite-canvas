@@ -6,7 +6,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
 import { humanizeUpstreamError } from "@/lib/upstream-error";
 import { pickImageSource } from "@/lib/image-thumbnail";
-import { previewUrlFor, subscribeImagePreviews, getImagePreviewRevision } from "@/services/image-storage";
+import { cachedImageUrlFor, ensureCloudImageCached, getImagePreviewRevision, hasCloudImageFetchFailed, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { NODE_MIN_HEIGHT, NODE_MIN_WIDTH } from "@/lib/canvas/canvas-node-size";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
@@ -914,9 +914,59 @@ function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
                 <Music2 className="size-4 shrink-0" />
                 <span className="truncate">{t("canvas.node.audio")}</span>
             </div>
-            <audio src={node.metadata.content} controls className="w-full" data-canvas-no-zoom />
+            <audio src={node.metadata.content} controls preload={node.metadata.content.startsWith("blob:") ? "metadata" : "none"} className="w-full" data-canvas-no-zoom />
         </div>
     );
+}
+
+function useResolvedCanvasImageSource({
+    storageKey,
+    originalUrl,
+    naturalWidth,
+    naturalHeight,
+    renderedWidth,
+    renderedHeight,
+    scale,
+}: {
+    storageKey?: string;
+    originalUrl?: string;
+    naturalWidth?: number;
+    naturalHeight?: number;
+    renderedWidth: number;
+    renderedHeight: number;
+    scale: number;
+}) {
+    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const cachedOriginal = cachedImageUrlFor(storageKey);
+    const previewUrl = previewUrlFor(storageKey);
+    const needsCloudCache = Boolean(
+        storageKey?.startsWith("media/") &&
+            !cachedOriginal &&
+            originalUrl &&
+            /^https?:\/\//i.test(originalUrl) &&
+            !hasCloudImageFetchFailed(storageKey),
+    );
+
+    useEffect(() => {
+        if (!needsCloudCache || !storageKey || !originalUrl) return;
+        void ensureCloudImageCached(storageKey, originalUrl);
+    }, [needsCloudCache, originalUrl, storageKey]);
+
+    if (!originalUrl) return { src: undefined, caching: false };
+    // 首次遇到未缓存的云端图片（media/...）时，等待单次 fetch 落盘到 IndexedDB 再渲染，
+    // 避免 <img> 与 fetch 各拉一次造成双倍流量；若 fetch 失败则立刻回退原始签名 URL。
+    if (needsCloudCache) return { src: undefined, caching: true };
+
+    const src = pickImageSource({
+        previewUrl,
+        originalUrl: cachedOriginal || originalUrl,
+        naturalWidth,
+        naturalHeight,
+        renderedWidth,
+        renderedHeight,
+        scale,
+    });
+    return { src, caching: false };
 }
 
 function ImageContent({
@@ -944,25 +994,22 @@ function ImageContent({
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const images = node.metadata?.images || [];
     const batchCount = images.length;
     const isBatchRoot = batchCount > 1;
     const primaryImageId = node.metadata?.primaryImageId || images[0]?.id;
     const primaryImage = images.find((image) => image.id === primaryImageId);
     const primaryContent = primaryImage?.content || node.metadata?.content;
-    const primaryPreviewUrl = previewUrlFor(primaryImage?.storageKey || node.metadata?.storageKey);
-    const primarySource = primaryContent
-        ? pickImageSource({
-              previewUrl: primaryPreviewUrl,
-              originalUrl: primaryContent,
-              naturalWidth: primaryImage?.naturalWidth || node.metadata?.naturalWidth,
-              naturalHeight: primaryImage?.naturalHeight || node.metadata?.naturalHeight,
-              renderedWidth: node.width,
-              renderedHeight: node.height,
-              scale,
-          })
-        : undefined;
+    const primaryStorageKey = primaryImage?.storageKey || node.metadata?.storageKey;
+    const { src: primarySource, caching: primaryCaching } = useResolvedCanvasImageSource({
+        storageKey: primaryStorageKey,
+        originalUrl: primaryContent,
+        naturalWidth: primaryImage?.naturalWidth || node.metadata?.naturalWidth,
+        naturalHeight: primaryImage?.naturalHeight || node.metadata?.naturalHeight,
+        renderedWidth: node.width,
+        renderedHeight: node.height,
+        scale,
+    });
 
     return (
         <BatchFrame batchCount={batchCount} batchExpanded={batchExpanded}>
@@ -972,14 +1019,17 @@ function ImageContent({
                       .map((image, index) => <ExpandedImageCard key={image.id} node={node} image={image} index={index} scale={scale} onView={() => onViewBatchImage?.(image.id)} onSetPrimary={() => onSetBatchPrimary?.(image.id)} onDuplicate={() => onDuplicateBatchImage?.(image.id)} onDownload={() => onDownloadBatchImage?.(image.id)} onRetry={() => onRetryBatchImage?.(image.id)} onDelete={() => onDeleteBatchImage?.(image.id)} />)
                 : null}
             <div className="h-full w-full overflow-hidden rounded-3xl">
-                {primaryContent ? (
+                {primarySource ? (
                     <img
                         src={primarySource}
                         alt={node.title}
+                        decoding="async"
                         draggable={false}
                         onDragStart={(event) => event.preventDefault()}
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
                     />
+                ) : primaryCaching ? (
+                    <div className="h-full w-full animate-pulse" style={{ background: theme.node.fill }} />
                 ) : (
                     <ImageSlotStatus image={primaryImage} />
                 )}
@@ -1015,7 +1065,6 @@ function ImageContent({
 function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, onDuplicate, onDownload, onRetry, onDelete }: { node: CanvasNodeData; image: CanvasNodeImage; index: number; scale: number; onView: () => void; onSetPrimary: () => void; onDuplicate: () => void; onDownload: () => void; onRetry: () => void; onDelete: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const count = node.metadata?.images?.length || 0;
     const columns = Math.min(count, 4);
     const rows = Math.ceil(count / columns);
@@ -1025,17 +1074,15 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
     const row = Math.floor(slot / columns);
     const x = column * (node.width + 18);
     const y = (row - rows + 1) * (node.height + 18);
-    const source = image.content
-        ? pickImageSource({
-              previewUrl: previewUrlFor(image.storageKey),
-              originalUrl: image.content,
-              naturalWidth: image.naturalWidth,
-              naturalHeight: image.naturalHeight,
-              renderedWidth: node.width,
-              renderedHeight: node.height,
-              scale,
-          })
-        : undefined;
+    const { src: source, caching } = useResolvedCanvasImageSource({
+        storageKey: image.storageKey,
+        originalUrl: image.content,
+        naturalWidth: image.naturalWidth,
+        naturalHeight: image.naturalHeight,
+        renderedWidth: node.width,
+        renderedHeight: node.height,
+        scale,
+    });
 
     return (
         <div
@@ -1062,7 +1109,7 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
                 onView();
             }}
         >
-            {image.content ? <img src={source} alt={node.title} draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : <ImageSlotStatus image={image} />}
+            {source ? <img src={source} alt={node.title} decoding="async" draggable={false} className="pointer-events-none h-full w-full select-none object-contain" /> : caching ? <div className="h-full w-full animate-pulse" style={{ background: theme.node.fill }} /> : <ImageSlotStatus image={image} />}
             {image.content ? (
                 <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
                     <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title={t("common.download")} onClick={(event) => (event.stopPropagation(), onDownload())}>

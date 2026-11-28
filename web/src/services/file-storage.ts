@@ -86,10 +86,16 @@ async function deleteVideoPreview(key: string) {
 }
 
 /**
- * 解析视频卡片缩略图：优先命中的本地 IndexedDB 首帧 WebP 缓存，否则从视频抽一帧并缓存；
- * 若跨域画布读取被拦（CORS），降级返回可直接展示首帧的视频 URL。
+ * 解析视频卡片缩略图：
+ * - 优先命中本地 IndexedDB 首帧 WebP 缓存（0 流量）；
+ * - 若本机 media_files 有本地 blob，直接从本地 blob 抽首帧并缓存（0 流量）；
+ * - 对远程云端视频默认不触发网络拉流（allowRemote=false），彻底杜绝 /canvas 列表页偷跑视频流量。
  */
-export async function resolveVideoPreview(storageKey?: string, fallbackUrl = ""): Promise<{ posterUrl: string | null; videoUrl: string | null }> {
+export async function resolveVideoPreview(
+    storageKey?: string,
+    fallbackUrl = "",
+    options?: { allowRemote?: boolean },
+): Promise<{ posterUrl: string | null; videoUrl: string | null }> {
     if (storageKey) {
         const cached = videoPreviewUrls.get(storageKey);
         if (cached) return { posterUrl: cached, videoUrl: null };
@@ -101,7 +107,26 @@ export async function resolveVideoPreview(storageKey?: string, fallbackUrl = "")
         }
     }
 
-    const videoUrl = storageKey ? await resolveMediaUrl(storageKey, fallbackUrl) : fallbackUrl;
+    let videoUrl = "";
+    if (storageKey && !storageKey.startsWith("media/")) {
+        const cachedLocal = objectUrls.get(storageKey);
+        if (cachedLocal) {
+            videoUrl = cachedLocal;
+        } else {
+            const localBlob = await store.getItem<Blob>(storageKey).catch(() => null);
+            if (localBlob) {
+                videoUrl = URL.createObjectURL(localBlob);
+                objectUrls.set(storageKey, videoUrl);
+            }
+        }
+    }
+
+    if (!videoUrl) {
+        if (!options?.allowRemote) {
+            return { posterUrl: null, videoUrl: null };
+        }
+        videoUrl = storageKey ? await resolveMediaUrl(storageKey, fallbackUrl) : fallbackUrl;
+    }
     if (!videoUrl) return { posterUrl: null, videoUrl: null };
 
     const inflightKey = storageKey || videoUrl;
@@ -124,7 +149,7 @@ export async function resolveVideoPreview(storageKey?: string, fallbackUrl = "")
 
     const posterUrl = await task;
     if (posterUrl) return { posterUrl, videoUrl: null };
-    return { posterUrl: null, videoUrl };
+    return { posterUrl: null, videoUrl: videoUrl.startsWith("blob:") ? videoUrl : null };
 }
 
 export async function deleteStoredMedia(keys: Iterable<string>) {
@@ -178,7 +203,7 @@ async function captureVideoThumbnailBlob(url: string, maxEdge = VIDEO_PREVIEW_MA
     }
     video.muted = true;
     video.playsInline = true;
-    video.preload = "auto";
+    video.preload = "metadata";
 
     let timeoutId = 0;
     try {
