@@ -359,7 +359,11 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     }
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
-    const blob = await store.getItem<Blob>(storageKey);
+    const blob =
+        (await store.getItem<Blob>(storageKey)) ||
+        (storageKey.startsWith("image:")
+            ? await (await import("@/services/file-storage")).getMediaBlob(storageKey).catch(() => null)
+            : null);
     if (blob) {
         const url = URL.createObjectURL(blob);
         objectUrls.set(storageKey, url);
@@ -400,7 +404,13 @@ export async function getImageBlob(storageKey: string) {
     if (storageKey.startsWith("media/")) {
         return readCloudImageCache(storageKey);
     }
-    return store.getItem<Blob>(storageKey);
+    const imageBlob = await store.getItem<Blob>(storageKey);
+    if (imageBlob) return imageBlob;
+    if (storageKey.startsWith("image:")) {
+        const { getMediaBlob } = await import("@/services/file-storage");
+        return getMediaBlob(storageKey).catch(() => null);
+    }
+    return null;
 }
 
 // 缩略图按图片的 storageKey 另存一份 WebP，只放在本地 IndexedDB 里，不写进节点数据，也不参与导出和 WebDAV 同步。

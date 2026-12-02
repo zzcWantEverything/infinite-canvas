@@ -4,10 +4,15 @@ import { Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/utils";
-import { getImagePreviewRevision, subscribeImagePreviews } from "@/services/image-storage";
+import { pullCloudAssetsToLocal } from "@/services/asset-cloud-sync";
+import { resolveMediaUrl } from "@/services/file-storage";
+import { cachedImageUrlFor, getImagePreviewRevision, resolveImageUrl, subscribeImagePreviews } from "@/services/image-storage";
 import { assetCoverUrl, useAssetStore, type Asset } from "@/stores/use-asset-store";
 
-export type InsertAssetPayload = { kind: "text"; content: string; title: string } | { kind: "image"; dataUrl: string; title: string; storageKey?: string } | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number };
+export type InsertAssetPayload =
+    | { kind: "text"; content: string; title: string }
+    | { kind: "image"; dataUrl: string; title: string; storageKey?: string }
+    | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number };
 
 type Props = {
     open: boolean;
@@ -16,11 +21,19 @@ type Props = {
     onClose: () => void;
 };
 
-export function AssetPickerModal({ open, onInsert, onClose }: Props) {
+export function AssetPickerModal({ open, defaultTab, onInsert, onClose }: Props) {
     const { t } = useTranslation();
     return (
-        <Modal title={t("canvas.assetPicker.title")} open={open} onCancel={onClose} footer={null} width={860} destroyOnHidden styles={{ body: { padding: "0 24px 24px", minHeight: 480 } }}>
-            <MyAssetsTab onInsert={onInsert} />
+        <Modal
+            title={t("canvas.assetPicker.title")}
+            open={open}
+            onCancel={onClose}
+            footer={null}
+            width={860}
+            destroyOnHidden
+            styles={{ body: { padding: "0 24px 24px", minHeight: 480 } }}
+        >
+            <MyAssetsTab open={open} defaultTab={defaultTab} onInsert={onInsert} />
         </Modal>
     );
 }
@@ -40,7 +53,9 @@ function PickerCard({ title, kind, cover, onClick }: { title: string; kind: stri
             {cover ? (
                 <img src={cover} alt={title} className="aspect-[4/3] w-full object-cover" />
             ) : (
-                <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-3 text-center text-xs leading-5 text-stone-500 dark:bg-stone-800 dark:text-stone-400">{title}</div>
+                <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-3 text-center text-xs leading-5 text-stone-500 dark:bg-stone-800 dark:text-stone-400">
+                    {title}
+                </div>
             )}
             <div className="p-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -48,18 +63,35 @@ function PickerCard({ title, kind, cover, onClick }: { title: string; kind: stri
                     <Tag className="m-0 shrink-0 text-[10px]">{t(`assets.kinds.${kind}`)}</Tag>
                 </div>
             </div>
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-stone-950/0 text-sm font-medium text-white opacity-0 transition group-hover:bg-stone-950/55 group-hover:opacity-100">{t("canvas.assetPicker.insert")}</div>
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-stone-950/0 text-sm font-medium text-white opacity-0 transition group-hover:bg-stone-950/55 group-hover:opacity-100">
+                {t("canvas.assetPicker.insert")}
+            </div>
         </button>
     );
 }
 
-function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => void }) {
+function MyAssetsTab({
+    open,
+    defaultTab,
+    onInsert,
+}: {
+    open: boolean;
+    defaultTab?: string;
+    onInsert: (payload: InsertAssetPayload) => void;
+}) {
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const assets = useAssetStore((state) => state.assets);
     const [keyword, setKeyword] = useState("");
-    const [kindFilter, setKindFilter] = useState("all");
+    const [kindFilter, setKindFilter] = useState(() => (defaultTab && kindOptions.includes(defaultTab) ? defaultTab : "all"));
     const [page, setPage] = useState(1);
+
+    useEffect(() => {
+        if (!open) return;
+        setPage(1);
+        setKindFilter(defaultTab && kindOptions.includes(defaultTab) ? defaultTab : "all");
+        void pullCloudAssetsToLocal(undefined, { force: true });
+    }, [open, defaultTab]);
 
     const filtered = useMemo(() => {
         const query = keyword.trim().toLowerCase();
@@ -76,12 +108,36 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
         setPage((v) => Math.min(v, maxPage));
     }, [filtered.length]);
 
-    const handleInsert = (asset: Asset) => {
+    const handleInsert = async (asset: Asset) => {
         if (asset.kind === "text") {
             onInsert({ kind: "text", content: asset.data.content, title: asset.title });
-        } else {
-            onInsert(asset.kind === "video" ? { kind: "video", url: asset.data.url, storageKey: asset.data.storageKey, title: asset.title, width: asset.data.width, height: asset.data.height } : { kind: "image", dataUrl: asset.data.dataUrl, storageKey: asset.data.storageKey, title: asset.title });
+            return;
         }
+        if (asset.kind === "video") {
+            const resolvedUrl =
+                asset.data.url ||
+                (asset.data.storageKey ? await resolveMediaUrl(asset.data.storageKey) : "");
+            onInsert({
+                kind: "video",
+                url: resolvedUrl,
+                storageKey: asset.data.storageKey,
+                title: asset.title,
+                width: asset.data.width,
+                height: asset.data.height,
+            });
+            return;
+        }
+        const resolvedDataUrl =
+            asset.data.dataUrl ||
+            (asset.data.storageKey ? cachedImageUrlFor(asset.data.storageKey) || (await resolveImageUrl(asset.data.storageKey)) : "") ||
+            asset.coverUrl ||
+            "";
+        onInsert({
+            kind: "image",
+            dataUrl: resolvedDataUrl,
+            storageKey: asset.data.storageKey,
+            title: asset.title,
+        });
     };
 
     return (
@@ -119,7 +175,13 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
             {visible.length ? (
                 <div className="grid grid-cols-4 gap-3">
                     {visible.map((asset) => (
-                        <PickerCard key={asset.id} title={asset.title} kind={asset.kind} cover={assetCoverUrl(asset)} onClick={() => handleInsert(asset)} />
+                        <PickerCard
+                            key={asset.id}
+                            title={asset.title}
+                            kind={asset.kind}
+                            cover={assetCoverUrl(asset)}
+                            onClick={() => void handleInsert(asset)}
+                        />
                     ))}
                 </div>
             ) : (

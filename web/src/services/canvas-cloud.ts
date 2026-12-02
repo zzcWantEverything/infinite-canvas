@@ -307,6 +307,10 @@ async function backfillSingleLocalKey(localKey: string, userId: number): Promise
             if (localKey.startsWith("image:")) {
                 const { getImageBlob, seedCloudImageCache } = await import("@/services/image-storage");
                 blob = await getImageBlob(localKey);
+                if (!blob) {
+                    const { getMediaBlob } = await import("@/services/file-storage");
+                    blob = await getMediaBlob(localKey);
+                }
                 if (!blob || blob.size <= 0 || currentCloudUserId() !== userId) return null;
                 const { kind, mimeType } = normalizeCloudMedia(localKey, blob);
                 const objectKey = await uploadToCloud(blob, kind, mimeType, { local_key: localKey });
@@ -459,10 +463,55 @@ export function collectStorageKeys(value: unknown, out: Set<string>) {
 }
 
 /**
- * 把本地画布对象序列化成云端 doc：
+ * 把一组本地 storageKey 解析成云端 COS objectKey（media/<uid>/...）：
  * 1) 查当前账号的本地 cloud_media_map
  * 2) 批量问服务端 /api/canvas/media/keys
- * 3) 对仍无映射的本地键尝试从 IndexedDB 补传 COS 后替换成 objectKey
+ * 3) 对仍无映射的本地键尝试从 IndexedDB 补传 COS 后登记
+ */
+export async function resolveLocalStorageKeysToCloud(
+    keys: string[],
+    expectedUid = currentCloudUserId(),
+): Promise<Map<string, string>> {
+    const resolved = new Map<string, string>();
+    if (!expectedUid || !isCloudEnabled() || currentCloudUserId() !== expectedUid) {
+        return resolved;
+    }
+
+    const pending = [...new Set(keys)].filter((key) => Boolean(key) && !key.startsWith("media/") && !key.startsWith("data:"));
+    if (!pending.length) return resolved;
+
+    const needRemote: string[] = [];
+    for (const key of pending) {
+        const local = await localObjectKeyFor(key, expectedUid);
+        if (local) resolved.set(key, local);
+        else needRemote.push(key);
+    }
+
+    if (needRemote.length && currentCloudUserId() === expectedUid) {
+        const remoteKeys = await fetchMediaKeys(needRemote).catch((): Record<string, string> => ({}));
+        for (const key of needRemote) {
+            const objKey = remoteKeys[key];
+            if (isOwnedObjectKey(objKey, expectedUid)) {
+                resolved.set(key, objKey);
+                await recordObjectKey(key, objKey, expectedUid);
+            }
+        }
+    }
+
+    const needBackfill = needRemote.filter((key) => !resolved.has(key));
+    if (needBackfill.length && currentCloudUserId() === expectedUid) {
+        const uploaded = await backfillLocalStorageKeys(needBackfill, expectedUid);
+        for (const [key, objKey] of Object.entries(uploaded)) {
+            if (isOwnedObjectKey(objKey, expectedUid)) resolved.set(key, objKey);
+        }
+    }
+
+    return resolved;
+}
+
+/**
+ * 把本地画布对象序列化成云端 doc：
+ * 把结构中引用的本地素材键统一 解析/补传 成云端 COS objectKey 后再 JSON 序列化。
  */
 export async function serializeDoc(project: { [key: string]: unknown }): Promise<string> {
     const uid = currentCloudUserId();
@@ -470,34 +519,7 @@ export async function serializeDoc(project: { [key: string]: unknown }): Promise
 
     const all = new Set<string>();
     collectStorageKeys(project, all);
-    const pending = [...all].filter((key) => Boolean(key) && !key.startsWith("media/") && !key.startsWith("data:"));
-    const resolved = new Map<string, string>();
-
-    const needRemote: string[] = [];
-    for (const key of pending) {
-        const local = await localObjectKeyFor(key, uid);
-        if (local) resolved.set(key, local);
-        else needRemote.push(key);
-    }
-
-    if (needRemote.length) {
-        const remoteKeys = await fetchMediaKeys(needRemote).catch((): Record<string, string> => ({}));
-        for (const key of needRemote) {
-            const objKey = remoteKeys[key];
-            if (isOwnedObjectKey(objKey, uid)) {
-                resolved.set(key, objKey);
-                await recordObjectKey(key, objKey, uid);
-            }
-        }
-    }
-
-    const needBackfill = needRemote.filter((key) => !resolved.has(key));
-    if (needBackfill.length && currentCloudUserId() === uid) {
-        const uploaded = await backfillLocalStorageKeys(needBackfill, uid);
-        for (const [key, objKey] of Object.entries(uploaded)) {
-            if (isOwnedObjectKey(objKey, uid)) resolved.set(key, objKey);
-        }
-    }
+    const resolved = await resolveLocalStorageKeysToCloud([...all], uid);
 
     const rewritten = await rewriteStorageKeys(project, async (key) => {
         if (!key || key.startsWith("media/") || key.startsWith("data:")) return key;

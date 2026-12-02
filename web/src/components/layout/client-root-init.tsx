@@ -8,6 +8,7 @@ import { usePromptSourceScheduler } from "@/hooks/use-prompt-source-scheduler";
 import { AppUpdateBanner } from "@/components/layout/app-update-banner";
 import { setApiErrorNotifier } from "@/services/api/http";
 import { repairChannelCredentials, validateSession } from "@/services/api/session";
+import { switchAssetSessionUser } from "@/services/asset-cloud-sync";
 import { switchCanvasSessionUser } from "@/services/canvas-cloud-sync";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -38,10 +39,11 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         void repairChannelCredentials();
     }, []);
 
-    // 会话加载/登录/切号/登出时，严格按 userId 切换本地画布与同步状态。
+    // 会话加载/登录/切号/登出时，严格按 userId 切换本地画布/资产库与云端同步状态。
     useEffect(() => {
         if (!userHydrated) return;
         void switchCanvasSessionUser(currentUserId);
+        void switchAssetSessionUser(currentUserId);
     }, [currentUserId, userHydrated]);
 
     useEffect(() => {

@@ -5,11 +5,12 @@ import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
 
 import { useCopyText } from "@/hooks/use-copy-text";
-import { formatBytes, readFileAsDataUrl } from "@/lib/image-utils";
-import { getMediaBlob } from "@/services/file-storage";
-import { getImageBlob, getImagePreviewRevision, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
+import { formatBytes } from "@/lib/image-utils";
+import { pullCloudAssetsToLocal } from "@/services/asset-cloud-sync";
+import { getMediaBlob, resolveMediaUrl } from "@/services/file-storage";
+import { cachedImageUrlFor, getImageBlob, getImagePreviewRevision, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { cn } from "@/lib/utils";
-import { assetCoverUrl, useAssetStore, type Asset, type AssetKind, type ImageAsset } from "@/stores/use-asset-store";
+import { assetCoverUrl, hydrateAssetMedia, useAssetStore, type Asset, type AssetKind, type ImageAsset } from "@/stores/use-asset-store";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
 
 type AssetFormValues = {
@@ -48,6 +49,7 @@ export default function AssetsPage() {
     const [deletingAsset, setDeletingAsset] = useState<Asset | null>(null);
     const [formKind, setFormKind] = useState<AssetKind>("text");
     const [imageDraft, setImageDraft] = useState<ImageDraft>(null);
+    const [coverStorageKey, setCoverStorageKey] = useState<string | undefined>(undefined);
     const coverUrl = Form.useWatch("coverUrl", form) || "";
     const title = Form.useWatch("title", form) || "";
     const tags = Form.useWatch("tags", form) || [];
@@ -69,6 +71,10 @@ export default function AssetsPage() {
     }, [filteredAssets, page, pageSize]);
 
     useEffect(() => {
+        void pullCloudAssetsToLocal(undefined, { force: true });
+    }, []);
+
+    useEffect(() => {
         const maxPage = Math.max(1, Math.ceil(filteredAssets.length / pageSize));
         setPage((value) => Math.min(value, maxPage));
     }, [filteredAssets.length, pageSize]);
@@ -76,6 +82,7 @@ export default function AssetsPage() {
     const openCreate = () => {
         setEditingAsset(null);
         setImageDraft(null);
+        setCoverStorageKey(undefined);
         setFormKind("text");
         form.setFieldsValue({ kind: "text", title: "", coverUrl: "", tags: [], source: t("assets.manual"), note: "", content: "" });
         setIsAssetOpen(true);
@@ -84,6 +91,7 @@ export default function AssetsPage() {
     const openEdit = (asset: Asset) => {
         setEditingAsset(asset);
         setFormKind(asset.kind);
+        setCoverStorageKey(asset.coverStorageKey);
         setImageDraft(asset.kind === "image" ? asset.data : null);
         form.setFieldsValue({
             kind: asset.kind,
@@ -99,9 +107,11 @@ export default function AssetsPage() {
 
     const saveAsset = async () => {
         const values = await form.validateFields();
+        const trimmedCover = values.coverUrl?.trim() || "";
         const base = {
             title: values.title.trim(),
-            coverUrl: values.coverUrl?.trim() || (values.kind === "image" && imageDraft ? imageDraft.dataUrl : ""),
+            coverUrl: trimmedCover || (values.kind === "image" && imageDraft ? imageDraft.dataUrl : ""),
+            coverStorageKey: trimmedCover ? coverStorageKey : undefined,
             tags: values.tags || [],
             source: values.source?.trim(),
             note: values.note?.trim(),
@@ -125,9 +135,10 @@ export default function AssetsPage() {
     };
 
     const readCoverFile = async (file?: File) => {
-        if (!file) return;
-        const dataUrl = await readFileAsDataUrl(file);
-        form.setFieldValue("coverUrl", dataUrl);
+        if (!file || !file.type.startsWith("image/")) return;
+        const uploaded = await uploadImage(file);
+        setCoverStorageKey(uploaded.storageKey);
+        form.setFieldValue("coverUrl", uploaded.url);
     };
 
     const readImageFile = async (file?: File) => {
@@ -135,7 +146,10 @@ export default function AssetsPage() {
         const image = await uploadImage(file);
         const draft = { dataUrl: image.url, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType };
         setImageDraft(draft);
-        if (!form.getFieldValue("coverUrl")) form.setFieldValue("coverUrl", draft.dataUrl);
+        if (!form.getFieldValue("coverUrl")) {
+            setCoverStorageKey(undefined);
+            form.setFieldValue("coverUrl", draft.dataUrl);
+        }
         if (!form.getFieldValue("title")) form.setFieldValue("title", file.name);
     };
 
@@ -171,13 +185,14 @@ export default function AssetsPage() {
         if (!file) return;
         try {
             const importedAssets = await readAssetPackage(file);
-            importedAssets.forEach((asset) => {
-                const payload = { ...asset } as Record<string, unknown>;
+            for (const rawAsset of importedAssets) {
+                const hydrated = await hydrateAssetMedia(rawAsset);
+                const payload = { ...hydrated } as Record<string, unknown>;
                 delete payload.id;
                 delete payload.createdAt;
                 delete payload.updatedAt;
                 addAsset(payload as Parameters<typeof addAsset>[0]);
-            });
+            }
             message.success(t("assets.imported", { count: importedAssets.length }));
         } catch {
             message.error(t("assets.importFailed"));
@@ -312,7 +327,10 @@ export default function AssetsPage() {
                         </Form.Item>
                         <Form.Item name="coverUrl" label={t("assets.fields.coverUrl")}>
                             <Space.Compact className="w-full">
-                                <Input placeholder={t("assets.fields.coverPlaceholder")} />
+                                <Input
+                                    placeholder={t("assets.fields.coverPlaceholder")}
+                                    onChange={() => setCoverStorageKey(undefined)}
+                                />
                                 <Button icon={<Upload className="size-3.5" />} onClick={() => coverInputRef.current?.click()}>
                                     {t("common.upload")}
                                 </Button>
@@ -486,13 +504,17 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
 function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | null; onClose: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void }) {
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
-    const cover = asset ? asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "") : "";
+    const thumbCover = asset ? assetCoverUrl(asset) : "";
+    const fullCover = asset
+        ? (asset.coverStorageKey ? cachedImageUrlFor(asset.coverStorageKey) || asset.coverUrl : asset.coverUrl) ||
+          (asset.kind === "image" ? cachedImageUrlFor(asset.data.storageKey) || asset.data.dataUrl : "")
+        : "";
     return (
         <Drawer title={t("assets.details")} open={Boolean(asset)} size="large" onClose={onClose}>
             {asset ? (
                 <div className="space-y-5">
-                    {cover ? (
-                        <Image src={assetCoverUrl(asset)} preview={{ src: cover }} alt={asset.title} className="rounded-lg" />
+                    {thumbCover || fullCover ? (
+                        <Image src={thumbCover || fullCover} preview={{ src: fullCover || thumbCover }} alt={asset.title} className="rounded-lg" />
                     ) : (
                         <div className="rounded-lg border border-stone-200 bg-stone-50 p-5 text-sm leading-6 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : t("assets.noCover")}</div>
                     )}
@@ -551,7 +573,10 @@ async function readAssetMediaBlob(asset: Extract<Asset, { kind: "image" | "video
         const stored = asset.kind === "image" ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
         if (stored) return stored;
     }
-    const url = asset.kind === "video" ? asset.data.url : asset.data.dataUrl || asset.coverUrl;
+    let url = asset.kind === "video" ? asset.data.url : asset.data.dataUrl || asset.coverUrl;
+    if (!url && storageKey) {
+        url = asset.kind === "video" ? await resolveMediaUrl(storageKey) : await resolveImageUrl(storageKey);
+    }
     if (!url) return null;
     const response = await fetch(url);
     return response.ok ? response.blob() : null;
