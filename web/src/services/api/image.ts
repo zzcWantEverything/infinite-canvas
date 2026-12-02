@@ -902,10 +902,18 @@ const defaultGeminiConfig: Pick<AiConfig, "baseUrl" | "apiKey" | "apiFormat" | "
  * 图片任务化（网关 /v1/tasks 通用任务接口）。
  *
  * 图片原来是同步请求：刷新/关页就断，任务 ID 也拿不到，节点只能显示「已中断」。
- * 网关对 task 插件本来就会把图片请求落成持久任务（platform=minikey / action=text_to_image），
- * 这里改成显式任务：提交拿 ID → 节点存 ID → 轮询 → 用 artifacts 取图。
+ * 网关对 task 插件会把图片请求落成持久任务（action=text_to_image / image_to_image），
+ * 这里按目录声明的 task_plugin 动态选择插件入口（如灵镜走 doubao，旧线路走 minikey）：
+ * 提交拿 ID → 节点存 ID → 轮询 → 用 artifacts 取图。
  */
-const IMAGE_TASK_PLUGIN = "minikey";
+function resolveImageTaskPlugin(model: string | undefined): string {
+    const declared = model ? catalogVariant(model)?.task_plugin?.trim() : "";
+    if (declared) return declared;
+    const raw = (model || "").trim();
+    const bare = raw.includes("::") ? raw.slice(raw.indexOf("::") + 2) : raw;
+    if (/^model-\d+$/i.test(bare)) return "doubao";
+    return "minikey";
+}
 
 /** 任务提交后的回调：画布用它把 task id 回写到节点，刷新后按它续查。 */
 let imageTaskObserver: ((taskId: string, model: string) => void) | null = null;
@@ -960,9 +968,10 @@ function isTransientTaskSubmitError(error: unknown): boolean {
 
 /** 提交一张图片任务，返回网关任务 ID（遇到瞬时 502/503/504 或网络抖动自动重试一次）。 */
 export async function createImageTask(config: AiConfig, body: Record<string, unknown>, options?: RequestOptions): Promise<string> {
+    const plugin = resolveImageTaskPlugin(typeof body.model === "string" && body.model ? body.model : config.model || config.imageModel);
     for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-            const response = await axios.post<{ task_id?: string; id?: string }>(aiApiUrl(config, `/tasks/${IMAGE_TASK_PLUGIN}`), body, {
+            const response = await axios.post<{ task_id?: string; id?: string }>(aiApiUrl(config, `/tasks/${plugin}`), body, {
                 headers: aiHeaders(config, "application/json"),
                 signal: options?.signal,
             });

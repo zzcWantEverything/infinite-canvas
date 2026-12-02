@@ -12,8 +12,9 @@ import { reportApiError } from "@/services/api/http";
 import { catalogGroupOf, catalogVariant, catalogVariantStock, modelCatalogVersion, refreshModelCatalogIfStale, subscribeModelCatalog } from "@/services/api/model-catalog";
 import { fetchPricingSnapshot, type PricingModelEntry, type PricingSnapshot } from "@/services/api/pricing";
 import { groupModelOptions } from "@/lib/model-picker-groups";
+import { computeVideoSize, inferMediaScale, inferVideoRatio, parsePixelSize } from "@/lib/media-size";
 import { estimateModelPrice } from "@/lib/model-price";
-import { videoModelCapability, videoModelDefaultResolution } from "@/config/video-models";
+import { estimateVideoTokens, videoModelCapability, videoModelDefaultResolution } from "@/config/video-models";
 
 const USER_MODELS_TTL = 60_000;
 const DEFAULT_MODEL_VALUE = "__default__";
@@ -94,20 +95,21 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
 
     const configOptions = useMemo(() => Array.from(new Set([...(config.channelMode === "local" && !capability ? [value] : []), ...selectableModelsByCapability(config, capability)].filter((model): model is string => Boolean(model)))), [capability, config, value]);
 
+    // 网关目录把同一款模型的多条线路归到一张卡片（variant_group），运营也会直接在展示名里
+    // 写分组（「高清视觉 · sd2.5 1080P」）。两种写法都按同一套规则折叠：前缀做组标题，
+    // 条目只显示线路名，避免同一串文字出现两次。
+    // 订阅放在 serverOptions 前：catalog 异步拉回后立即重算能力过滤（如 model-xxxx 生图模型）。
+    const catalogVersion = useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion, modelCatalogVersion);
+
     // 服务器列表优先，按能力过滤后为空才退回配置列表。
     // 视频用内置能力表（含下架判定），其余能力先看目录的 modality.output，再退回关键词猜测。
     const serverOptions = useMemo(() => {
         if (!capability || !serverModels.length) return [];
         if (capability === "video") return serverModels.filter((model) => isVideoModel(modelOptionName(model)));
         return serverModels.filter((model) => capabilityOf(modelOptionName(model)) === capability);
-    }, [capability, serverModels]);
+    }, [capability, serverModels, catalogVersion]);
     const usingServerOptions = serverOptions.length > 0;
     const options = usingServerOptions ? serverOptions : configOptions;
-
-    // 网关目录把同一款模型的多条线路归到一张卡片（variant_group），运营也会直接在展示名里
-    // 写分组（「高清视觉 · sd2.5 1080P」）。两种写法都按同一套规则折叠：前缀做组标题，
-    // 条目只显示线路名，避免同一串文字出现两次。
-    const catalogVersion = useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion, modelCatalogVersion);
     const optionGroups = useMemo(
         () =>
             groupModelOptions(
@@ -159,7 +161,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             push(limits.audios, "settingsPanels.model.detailAudios");
             // 价格算不出来（表达式引用了这里不知道的用量）时留空，不猜。
             const entry = pricing?.models.get(name);
-            const estimate = pricing && entry ? estimateOptionPrice(entry, name, pricing.ratio, config.vquality) : null;
+            const estimate = pricing && entry ? estimateOptionPrice(entry, name, pricing.ratio, config.vquality, config.size) : null;
             // 算不出具体金额（图片模型按 token 用量计费）时至少说明计费方式，别留空白。
             const price = estimate
                 ? t(estimate.unit === "call" ? "settingsPanels.model.pricePerCall" : "settingsPanels.model.pricePerSecond", { price: formatMoney(estimate.value) })
@@ -172,7 +174,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             }
         }
         return summaries;
-    }, [options, pricing, catalogVersion, t, config.vquality]);
+    }, [options, pricing, catalogVersion, t, config.vquality, config.size]);
 
     // 当有服务器模型列表时，把 current 规范化到列表格式，保证 Radix Select 能找到匹配项。
     const current = useMemo(() => {
@@ -360,24 +362,36 @@ function optionResolution(modelName: string, entry: PricingModelEntry, preferred
  * 1 秒和 2 秒一个价，说明这条表达式是一口价（`tier("base", 5.5)` 这种），得按「/次」报，
  * 说成每秒会把用户吓跑；价随时长涨的才按「/秒」报。分辨率越高通常越贵，所以文案带「约」。
  */
-function estimateOptionPrice(entry: PricingModelEntry, modelName: string, ratio: number, preferredResolution?: string): { unit: "call" | "second"; value: number } | null {
+function estimateOptionPrice(entry: PricingModelEntry, modelName: string, ratio: number, preferredResolution?: string, preferredSize?: string): { unit: "call" | "second"; value: number } | null {
     if (entry.modelPrice > 0) return { unit: "call", value: entry.modelPrice * ratio };
-    const resolution = optionResolution(modelName, entry, preferredResolution);
-    const oneSecond = estimateModelPrice(entry, { seconds: 1, resolution });
+    const isImage = capabilityOf(modelName) === "image";
+    const preferredTier = isImage
+        ? (() => {
+              const scale = inferMediaScale(preferredSize || "auto");
+              return scale === "auto" ? "1k" : scale;
+          })()
+        : preferredResolution;
+    const resolution = optionResolution(modelName, entry, preferredTier);
+    const billingUnit = catalogVariant(modelName)?.capabilities?.billingUnit;
+    const isVideoToken = billingUnit === "token" && capabilityOf(modelName) === "video";
+    const aspect = inferVideoRatio(preferredSize || "auto");
+    const tokenDims = isVideoToken ? parsePixelSize(computeVideoSize(resolution, aspect === "auto" ? "16:9" : aspect)) : null;
+    const tokensFor = (seconds: number) => (tokenDims ? estimateVideoTokens(seconds, tokenDims.width, tokenDims.height) : undefined);
+    const oneSecond = estimateModelPrice(entry, { seconds: 1, resolution, tokens: tokensFor(1) });
     if (oneSecond === null || !Number.isFinite(oneSecond) || oneSecond <= 0) {
         // 图片模型按 token 用量计费（p / cr / img / c），前端推不出一次生成用多少 token，
         // 借目录 pricing.examples 的示例用量算一次参考价，仍算不出就不报价格。
         const exampleCost = estimateFromCatalogExample(entry, modelName, resolution);
         return exampleCost === null ? null : { unit: "call", value: exampleCost * ratio };
     }
-    const twoSeconds = estimateModelPrice(entry, { seconds: 2, resolution });
+    const twoSeconds = estimateModelPrice(entry, { seconds: 2, resolution, tokens: tokensFor(2) });
     const byDuration = twoSeconds !== null && twoSeconds > oneSecond;
 
     // 单位以上游能力声明为准（billingUnit: second / request / token）。拿不到目录时
     // 才退回「1 秒和 2 秒是否同价」：这种启发式对「起步价 + 之后按秒」的阶梯档位
     // （如 sd2.5-CD 480P：≤5 秒一口价 1.5，之后每秒 +0.28）会把按秒误判成按次。
-    const billingUnit = catalogVariant(modelName)?.capabilities?.billingUnit;
-    const unit: "call" | "second" = billingUnit === "second" ? "second" : billingUnit === "request" || billingUnit === "token" ? "call" : byDuration ? "second" : "call";
+    // 视频按 token 计费（如火山官渠）费用与秒数线性相关，应按「/秒」报，与面板随秒数变化的预估价保持一致。
+    const unit: "call" | "second" = billingUnit === "second" || isVideoToken ? "second" : billingUnit === "request" || billingUnit === "token" ? "call" : byDuration ? "second" : "call";
     return { unit, value: oneSecond * ratio };
 }
 

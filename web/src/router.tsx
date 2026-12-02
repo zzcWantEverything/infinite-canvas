@@ -8,6 +8,9 @@ import AuthPage from "@/pages/auth";
 import CanvasPage from "@/pages/canvas";
 import CanvasProjectPage from "@/pages/canvas/project";
 import CopyVideoPage from "@/pages/copy";
+import DramaDashboardPage from "@/pages/drama";
+import DramaEpisodePage from "@/pages/drama/episode";
+import DramaProjectPage from "@/pages/drama/project";
 import HomePage from "@/pages/home";
 import ImagePage from "@/pages/image";
 import NotFound from "@/pages/not-found";
@@ -32,6 +35,9 @@ export const router = createBrowserRouter([
         ),
         children: [
             { path: "/", element: <HomePage /> },
+            { path: "/drama", element: <DramaDashboardPage /> },
+            { path: "/drama/:projectId", element: <DramaProjectPage /> },
+            { path: "/drama/:projectId/episodes/:episodeId", element: <DramaEpisodePage /> },
             { path: "/image", element: <ImagePage /> },
             { path: "/video", element: <VideoPage /> },
             { path: "/copy", element: <CopyVideoPage /> },

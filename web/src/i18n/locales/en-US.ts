@@ -374,6 +374,7 @@ export default {
     },
     navigation: {
         home: "Home",
+        drama: "Short Drama",
         canvas: "My Canvases",
         novel: "Novels",
         image: "Image Studio",

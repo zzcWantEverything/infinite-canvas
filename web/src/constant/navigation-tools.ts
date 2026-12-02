@@ -1,6 +1,10 @@
-import { BookOpen, Clapperboard, FileText, Image as ImageIcon, Images, Maximize2, Video } from "lucide-react";
+import { BookOpen, Clapperboard, FileText, Film, Image as ImageIcon, Images, Maximize2, Video } from "lucide-react";
 
 export const navigationTools = [
+    {
+        slug: "drama",
+        icon: Film,
+    },
     {
         slug: "canvas",
         icon: Maximize2,

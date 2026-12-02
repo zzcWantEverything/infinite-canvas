@@ -38,11 +38,20 @@ function imageRatioOptions(model: string) {
 }
 
 /**
- * 上游图片模型目前只开放 1K 档（2K/4K 会回「该档位暂未配置价格」）。
- * 界面先只给 1k / auto，避免用户选了 4K 却拿到 1K 的图、还按错档扣费。
- * 上游开放更高档位后，把对应值加回这个数组即可。
+ * 清晰度档位按目录声明 `fields.resolution.enum` 动态放开（例如灵镜生图开放 1k/2k/4k）；
+ * 目录未声明时默认退回 1k / auto，避免用户选到未开放档位。
  */
-const AVAILABLE_IMAGE_SCALES = ["1k", "auto"];
+const FALLBACK_IMAGE_SCALES = ["1k", "auto"];
+
+function imageScaleOptionsForModel(model: string): string[] {
+    const declared = catalogVariant(model)?.capabilities?.fields?.resolution?.enum;
+    if (Array.isArray(declared) && declared.length) {
+        const allowed = new Set(declared.map((value) => String(value).trim().toLowerCase()));
+        const matched = mediaScaleOptions.filter((value) => value === "auto" || allowed.has(value));
+        if (matched.length > 1) return matched;
+    }
+    return FALLBACK_IMAGE_SCALES;
+}
 
 type ImageSettingsPanelProps = {
     config: AiConfig;
@@ -62,6 +71,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const quality = config.quality || "auto";
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
+    const activeModel = catalogVariant(config.model)?.capabilities?.modality?.output?.includes("image") ? config.model : config.imageModel || config.model;
     const transparentBackground = config.background === "transparent";
     const selectedScale = inferMediaScale(activeSize);
     const selectedRatio = inferMediaRatio(activeSize);
@@ -119,7 +129,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.resolution")}</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
-                        {mediaScaleOptions.filter((value) => AVAILABLE_IMAGE_SCALES.includes(value)).map((value) => (
+                        {imageScaleOptionsForModel(activeModel).map((value) => (
                             <OptionPill key={value} selected={selectedScale === value} theme={theme} onClick={() => selectScale(value)}>
                                 {value === "auto" ? t("settingsPanels.common.auto") : value}
                             </OptionPill>
@@ -129,7 +139,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.aspectRatio")}</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
-                        {imageRatioOptions(config.model).map((item) => (
+                        {imageRatioOptions(activeModel).map((item) => (
                             <button
                                 key={item.value}
                                 type="button"

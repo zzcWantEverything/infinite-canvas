@@ -374,6 +374,7 @@ export default {
     },
     navigation: {
         home: "首页",
+        drama: "短剧项目",
         canvas: "我的画布",
         novel: "番茄小说",
         image: "生图工作台",

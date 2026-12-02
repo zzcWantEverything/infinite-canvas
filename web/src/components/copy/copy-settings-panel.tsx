@@ -8,8 +8,8 @@ import { CHARACTER_STYLES, characterStyleOf, DEFAULT_CHARACTER_STYLE } from "@/c
 import { clampSecondsToModel, videoModelCapability, videoModelDefaultResolution } from "@/config/video-models";
 import { computeMediaSize, mediaRatioOptions, mediaScaleOptions } from "@/lib/media-size";
 import { cn } from "@/lib/utils";
-import { catalogVariantStock, modelCatalogVersion, subscribeModelCatalog } from "@/services/api/model-catalog";
-import { encodeChannelModel, modelOptionLabel, modelOptionName, pickPreferredImageModelOption, selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
+import { catalogVariant, catalogVariantStock, modelCatalogVersion, subscribeModelCatalog } from "@/services/api/model-catalog";
+import { DEFAULT_IMAGE_MODEL_ID, encodeChannelModel, modelOptionLabel, modelOptionName, pickPreferredImageModelOption, selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
 
 /** 生成阶段的统一参数：所有角色/场景/物品共用一套生图参数，所有分镜共用一套生视频参数。 */
 export type CopyGenSettings = {
@@ -25,17 +25,17 @@ export type CopyGenSettings = {
 };
 
 /**
- * 默认生图模型优先用 GPT 系 image-2（tt-image-2）：按 size 精确出图且稳定性好。
- * 本地列表里没配置到，或旧配置还残留已下线的 gpt-image-2 时，一律用默认渠道编码的 tt-image-2。
+ * 默认生图模型优先用灵镜 LJ image2.6 fast（model-102055135080873991）。
+ * 本地列表里没配置到，或旧配置残留已下线的 gpt-image-2 / tt-image-* / banana-* 时，一律退回默认灵镜生图模型。
  */
 export function preferredImageModel(config: AiConfig) {
     const candidates = selectableModelsByCapability(config, "image");
     const matched = pickPreferredImageModelOption(candidates);
     if (matched) return matched;
     const current = (config.imageModel || "").trim();
-    if (current && !/(^|::)gpt-image-2$/i.test(current)) return current;
+    if (current && !/(^|::)(gpt-image-2|tt-image.*|banana-.*)$/i.test(current)) return current;
     const channelId = config.channels[0]?.id || "default";
-    return encodeChannelModel(channelId, "tt-image-2");
+    return encodeChannelModel(channelId, DEFAULT_IMAGE_MODEL_ID);
 }
 
 export function createCopyGenSettings(config: AiConfig): CopyGenSettings {
@@ -269,6 +269,14 @@ export function CharacterStyleSelect({ value, onChange, disabled }: CharacterSty
 /** 角色场景物品上方的一条紧凑参数栏：图片模型 / 比例 / 分辨率（+ 批量生图按钮）。 */
 export function CopyImageSettingsBar({ config, value, onChange, disabled, children }: ImageBarProps) {
     const { t } = useTranslation();
+    const catalogVersion = useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion, modelCatalogVersion);
+    const imageRatioChoices = useMemo(() => {
+        const declared = catalogVariant(value.imageModel)?.capabilities?.fields?.ratio?.enum;
+        if (!Array.isArray(declared) || !declared.length) return ratioOptions;
+        const allowed = new Set(declared);
+        const filtered = ratioOptions.filter((item) => allowed.has(item.value));
+        return filtered.length ? filtered : ratioOptions;
+    }, [value.imageModel, catalogVersion]);
     return (
         <div className="flex flex-wrap items-center gap-2">
             <div className={pill}>
@@ -293,7 +301,7 @@ export function CopyImageSettingsBar({ config, value, onChange, disabled, childr
                     className="!w-[92px]"
                     value={value.imageRatio}
                     disabled={disabled}
-                    options={ratioOptions}
+                    options={imageRatioChoices}
                     onChange={(ratio) => onChange({ imageRatio: ratio })}
                     popupMatchSelectWidth={false}
                 />

@@ -56,6 +56,7 @@ export type CatalogStock = {
 export type CatalogVariant = {
     model: string;
     display_name: string;
+    task_plugin?: string;
     capabilities?: CatalogCapability;
     pricing: CatalogPricing;
     stock?: CatalogStock | null;

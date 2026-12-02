@@ -117,6 +117,8 @@ const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 export const LOCAL_PROXY_PACKAGE = "@basketikun/canvas-proxy";
 export const DEFAULT_LOCAL_PROXY_URL = "http://127.0.0.1:23210";
 
+export const DEFAULT_IMAGE_MODEL_ID = "model-102055135080873991";
+
 export const defaultConfig: AiConfig = {
     channelMode: "local",
     baseUrl: OPENAI_BASE_URL,
@@ -130,7 +132,7 @@ export const defaultConfig: AiConfig = {
             apiKey: "",
             apiFormat: "openai",
             models: [
-                { name: "tt-image-2", capability: "image" },
+                { name: DEFAULT_IMAGE_MODEL_ID, capability: "image" },
                 { name: "grok-imagine-video", capability: "video" },
                 { name: "gpt-5.5", capability: "text" },
                 { name: "gpt-4o-mini-tts", capability: "audio" },
@@ -138,7 +140,7 @@ export const defaultConfig: AiConfig = {
         },
     ],
     model: "default::model-359263564038410254",
-    imageModel: "default::tt-image-2",
+    imageModel: `default::${DEFAULT_IMAGE_MODEL_ID}`,
     videoModel: "default::qr-v007",
     textModel: "default::gpt-5.5",
     audioModel: "default::gpt-4o-mini-tts",
@@ -153,7 +155,7 @@ export const defaultConfig: AiConfig = {
     videoMode: "frames",
     systemPrompt: "",
     reasoningEffort: "auto",
-    models: ["default::tt-image-2", "default::grok-imagine-video", "default::gpt-5.5", "default::gpt-4o-mini-tts"],
+    models: [`default::${DEFAULT_IMAGE_MODEL_ID}`, "default::grok-imagine-video", "default::gpt-5.5", "default::gpt-4o-mini-tts"],
     quality: "auto",
     size: "16:9",
     background: "",
@@ -264,13 +266,14 @@ export function selectableModelsByCapability(config: AiConfig, capability?: Mode
     return config.channels.flatMap((channel) => channel.models.filter((model) => model.capability === capability).map((model) => encodeChannelModel(channel.id, model.name)));
 }
 
-/** 默认生图模型优先级：优先 GPT 系 image-2（tt-image-2），其次 Image 2.6（tt-image-2.6），再退回其他有效 tt-image / gpt-image（排除已下线的 gpt-image-2）。 */
+/** 默认生图模型优先级：优先灵镜 LJ image2.6 fast → 2.6 pro → 2.6 → 其余灵镜生图模型 → 列表首项。 */
 export function pickPreferredImageModelOption(options: string[]): string {
     return (
-        options.find((model) => /(^|::)tt-image-2$/i.test(model)) ||
-        options.find((model) => /(^|::)tt-image-2\.6$/i.test(model)) ||
-        options.find((model) => /(^|::)tt-image/i.test(model)) ||
-        options.find((model) => /(^|::)gpt-image(?!-2$)/i.test(model)) ||
+        options.find((model) => /(^|::)model-102055135080873991$/i.test(model)) ||
+        options.find((model) => /(^|::)model-102055135080873998$/i.test(model)) ||
+        options.find((model) => /(^|::)model-1793885493943591$/i.test(model)) ||
+        options.find((model) => /(^|::)model-\d+$/i.test(model)) ||
+        options[0] ||
         ""
     );
 }
@@ -331,7 +334,7 @@ export const useConfigStore = create<ConfigStore>()(
             name: CONFIG_STORE_KEY,
             // v1：图片默认比例从 1:1 改成 16:9。只把仍是旧默认值的配置升上来，
             // 用户自己选过 1:1 的话能在 v0→v1 之后保持不变（迁移只跑一次）。
-            version: 3,
+            version: 4,
             migrate: (persisted, oldVersion) => {
                 const state = persisted as { config?: Partial<AiConfig> } | undefined;
                 if (!state?.config) return state;
@@ -358,6 +361,34 @@ export const useConfigStore = create<ConfigStore>()(
                             ? config.imageModel.slice(0, config.imageModel.indexOf("::"))
                             : config.channels?.[0]?.id || "default";
                         config = { ...config, imageModel: encodeChannelModel(prefix, "tt-image-2") };
+                    }
+                }
+                // v3 → v4：miniKey 生图模型全部下线，默认生图迁到灵镜 LJ image2.6 fast（model-102055135080873991）。
+                if (oldVersion < 4) {
+                    const legacyImagePattern = /^(gpt-image-2|tt-image.*|banana-.*)$/i;
+                    if (Array.isArray(config.channels)) {
+                        config = {
+                            ...config,
+                            channels: config.channels.map((channel) => {
+                                if (!Array.isArray(channel.models)) return channel;
+                                const seen = new Set<string>();
+                                const nextModels: ChannelModel[] = [];
+                                for (const item of channel.models) {
+                                    if (!item) continue;
+                                    const replaced = legacyImagePattern.test(item.name) ? { ...item, name: DEFAULT_IMAGE_MODEL_ID, capability: "image" as const } : item;
+                                    if (seen.has(replaced.name)) continue;
+                                    seen.add(replaced.name);
+                                    nextModels.push(replaced);
+                                }
+                                return { ...channel, models: nextModels };
+                            }),
+                        };
+                    }
+                    if (!config.imageModel || /(^|::)(gpt-image-2|tt-image.*|banana-.*)$/i.test(config.imageModel)) {
+                        const prefix = config.imageModel && config.imageModel.includes("::")
+                            ? config.imageModel.slice(0, config.imageModel.indexOf("::"))
+                            : config.channels?.[0]?.id || "default";
+                        config = { ...config, imageModel: encodeChannelModel(prefix, DEFAULT_IMAGE_MODEL_ID) };
                     }
                 }
                 return { ...state, config };
