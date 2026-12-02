@@ -8,6 +8,7 @@ import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
+import { CanvasHoverMediaPreview, type HoverMediaPreviewItem } from "./canvas-hover-media-preview";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 import type { CanvasNodeData } from "@/types/canvas";
 
@@ -40,7 +41,18 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
     const composingRef = useRef(false);
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
+    const [keyboardPreview, setKeyboardPreview] = useState(false);
+    const [chipHover, setChipHover] = useState<{ item: HoverMediaPreviewItem; rect: DOMRect } | null>(null);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
+
+    const handleChipHover = (item: HoverMediaPreviewItem | null, rect?: DOMRect) => {
+        setChipHover(item && rect ? { item, rect } : null);
+    };
+
+    const openImagePreview = (url: string) => {
+        setChipHover(null);
+        setImagePreview(url);
+    };
     const tokens = useMemo(() => parseComposerTokens(value), [value]);
     const referenceById = useMemo(() => new Map(inputs.map((input) => [input.nodeId, input])), [inputs]);
     const candidates = useMemo(() => {
@@ -54,6 +66,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
         if (document.activeElement === editorRef.current) return;
         const editor = editorRef.current;
         if (!editor) return;
+        setChipHover(null);
         editor.textContent = "";
         tokens.forEach((token) => {
             if (token.type === "text") {
@@ -61,7 +74,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                 return;
             }
             const input = referenceById.get(token.nodeId);
-            if (input) editor.append(createReferenceChip(input, inputs, theme, setImagePreview));
+            if (input) editor.append(createReferenceChip(input, inputs, theme, openImagePreview, handleChipHover));
         });
     }, [inputs, referenceById, theme, tokens]);
 
@@ -80,20 +93,23 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
             closeMention();
             return;
         }
+        setChipHover(null);
         setMention({ query: match[1] || "" });
         setActiveIndex(0);
+        setKeyboardPreview(false);
     };
 
     const closeMention = () => {
         setMention(null);
         setActiveIndex(0);
+        setKeyboardPreview(false);
     };
 
     const insertReference = (input: NodeGenerationInput) => {
         const editor = editorRef.current;
         if (!editor) return;
         removeActiveMention();
-        const chip = createReferenceChip(input, inputs, theme, setImagePreview);
+        const chip = createReferenceChip(input, inputs, theme, openImagePreview, handleChipHover);
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -154,11 +170,13 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                         if (mention && candidates.length) {
                             if (event.key === "ArrowDown") {
                                 event.preventDefault();
+                                setKeyboardPreview(true);
                                 setActiveIndex((index) => (index + 1) % candidates.length);
                                 return;
                             }
                             if (event.key === "ArrowUp") {
                                 event.preventDefault();
+                                setKeyboardPreview(true);
                                 setActiveIndex((index) => (index - 1 + candidates.length) % candidates.length);
                                 return;
                             }
@@ -180,23 +198,46 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                         }
                         requestAnimationFrame(syncMention);
                     }}
+                    onScroll={() => setChipHover(null)}
                     onBlur={() => window.setTimeout(closeMention, 120)}
                 />
-                {mention && candidates.length ? <MentionMenu inputs={candidates} allInputs={inputs} activeIndex={Math.min(activeIndex, candidates.length - 1)} theme={theme} onSelect={insertReference} /> : null}
+                {mention && candidates.length ? <MentionMenu inputs={candidates} allInputs={inputs} activeIndex={Math.min(activeIndex, candidates.length - 1)} keyboardPreview={keyboardPreview} theme={theme} onActiveIndexChange={setActiveIndex} onSelect={insertReference} /> : null}
             </div>
+            <CanvasHoverMediaPreview item={mention || imagePreview ? null : chipHover?.item ?? null} anchorRect={chipHover?.rect ?? null} placement="above" />
             {imagePreview ? <Image src={imagePreview} alt={t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: imagePreview, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
         </div>
     );
 
 }
 
-function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inputs: NodeGenerationInput[]; allInputs: NodeGenerationInput[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onSelect: (input: NodeGenerationInput) => void }) {
+function MentionMenu({ inputs, allInputs, activeIndex, keyboardPreview, theme, onActiveIndexChange, onSelect }: { inputs: NodeGenerationInput[]; allInputs: NodeGenerationInput[]; activeIndex: number; keyboardPreview: boolean; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onActiveIndexChange: (index: number) => void; onSelect: (input: NodeGenerationInput) => void }) {
     const selectedRef = useRef(false);
     const activeItemRef = useRef<HTMLButtonElement | null>(null);
+    const menuRef = useRef<HTMLDivElement>(null);
+    const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+    const [menuRect, setMenuRect] = useState<DOMRect | null>(null);
 
     useEffect(() => {
         activeItemRef.current?.scrollIntoView({ block: "nearest" });
     }, [activeIndex, inputs]);
+
+    useEffect(() => {
+        setHoveredIndex(null);
+    }, [inputs]);
+
+    const previewIndex = hoveredIndex ?? (keyboardPreview ? activeIndex : null);
+    const previewInput = previewIndex !== null ? inputs[previewIndex] : null;
+    const previewItem: HoverMediaPreviewItem | null =
+        previewInput?.type === "image" && previewInput.image?.dataUrl
+            ? { kind: "image", src: previewInput.image.dataUrl, title: previewInput.title }
+            : previewInput?.type === "video" && previewInput.video?.url
+              ? { kind: "video", src: previewInput.video.url, title: previewInput.title }
+              : null;
+
+    useEffect(() => {
+        if (previewIndex === null || !menuRef.current) return;
+        setMenuRect(menuRef.current.getBoundingClientRect());
+    }, [inputs, previewIndex]);
 
     const selectInput = (input: NodeGenerationInput) => {
         if (selectedRef.current) return;
@@ -205,28 +246,36 @@ function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inpu
     };
 
     return (
-        <div className="absolute left-2 top-[calc(100%+6px)] z-[90] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }}>
-            {inputs.map((input, index) => (
-                <button
-                    key={input.nodeId}
-                    ref={index === activeIndex ? activeItemRef : undefined}
-                    type="button"
-                    className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition"
-                    style={{ background: index === activeIndex ? theme.toolbar.activeBg : "transparent", color: index === activeIndex ? theme.toolbar.activeText : theme.node.text }}
-                    onMouseDown={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        selectInput(input);
-                    }}
-                >
-                    <ResourcePreview input={input} />
-                    <span className="min-w-0 flex-1">
-                        <span className="block font-medium">{resourceLabel(input, allInputs)}</span>
-                        <span className="block truncate opacity-65">{input.type === "group" ? i18n.t("canvas.node.nodeCount", { count: input.children.length }) : input.text || input.title}</span>
-                    </span>
-                </button>
-            ))}
-        </div>
+        <>
+            <div ref={menuRef} className="absolute left-2 top-[calc(100%+6px)] z-[90] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} onMouseLeave={() => setHoveredIndex(null)}>
+                {inputs.map((input, index) => (
+                    <button
+                        key={input.nodeId}
+                        ref={index === activeIndex ? activeItemRef : undefined}
+                        type="button"
+                        className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition"
+                        style={{ background: index === activeIndex ? theme.toolbar.activeBg : "transparent", color: index === activeIndex ? theme.toolbar.activeText : theme.node.text }}
+                        onMouseEnter={() => {
+                            setHoveredIndex(index);
+                            onActiveIndexChange(index);
+                            if (menuRef.current) setMenuRect(menuRef.current.getBoundingClientRect());
+                        }}
+                        onMouseDown={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            selectInput(input);
+                        }}
+                    >
+                        <ResourcePreview input={input} />
+                        <span className="min-w-0 flex-1">
+                            <span className="block font-medium">{resourceLabel(input, allInputs)}</span>
+                            <span className="block truncate opacity-65">{input.type === "group" ? i18n.t("canvas.node.nodeCount", { count: input.children.length }) : input.text || input.title}</span>
+                        </span>
+                    </button>
+                ))}
+            </div>
+            <CanvasHoverMediaPreview item={previewItem} anchorRect={menuRect} placement="side" />
+        </>
     );
 }
 
@@ -242,23 +291,30 @@ function ResourcePreview({ input }: { input: NodeGenerationInput }) {
     );
 }
 
-function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationInput[], theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
+function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationInput[], theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void, onChipHover: (item: HoverMediaPreviewItem | null, rect?: DOMRect) => void) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
     wrapper.dataset.referenceNodeId = input.nodeId;
     wrapper.className = "mx-px inline-flex h-7 max-w-40 items-center justify-center overflow-hidden rounded-md border px-1 text-xs leading-none align-middle";
     Object.assign(wrapper.style, chipStyle(theme));
     if (input.type === "image" && input.image) {
+        const previewUrl = input.image.dataUrl;
         const image = document.createElement("img");
-        image.src = input.image.dataUrl;
+        image.src = previewUrl;
         image.alt = input.title;
         image.className = "size-6 rounded object-cover";
-        wrapper.className = "mx-px inline-flex size-6 items-center justify-center overflow-hidden rounded align-middle";
+        wrapper.className = "mx-px inline-flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded align-middle";
         wrapper.appendChild(image);
+        wrapper.addEventListener("mouseenter", () => {
+            onChipHover({ kind: "image", src: previewUrl, title: input.title }, wrapper.getBoundingClientRect());
+        });
+        wrapper.addEventListener("mouseleave", () => {
+            onChipHover(null);
+        });
         wrapper.addEventListener("click", (event) => {
             event.preventDefault();
             event.stopPropagation();
-            onImagePreview(input.image?.dataUrl || "");
+            onImagePreview(previewUrl);
         });
     } else {
         wrapper.title = input.type === "group" ? input.title : input.text || input.title;

@@ -1,4 +1,4 @@
-import { forwardRef, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent, PointerEvent, TextareaHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { FileText, Image as ImageIcon, Music2, Video } from "lucide-react";
@@ -7,6 +7,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { isImeComposing, isPlainEnterKey } from "@/lib/keyboard-event";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { CanvasHoverMediaPreview, type HoverMediaPreviewItem } from "./canvas-hover-media-preview";
 
 type MentionState = {
     start: number;
@@ -28,6 +29,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     const overlayRef = useRef<HTMLDivElement | null>(null);
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
+    const [keyboardPreview, setKeyboardPreview] = useState(false);
     const [hasSelection, setHasSelection] = useState(false);
     const candidates = useMemo(() => {
         if (!mention) return [];
@@ -50,6 +52,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     const closeMention = () => {
         setMention(null);
         setActiveIndex(0);
+        setKeyboardPreview(false);
     };
 
     const syncMention = (nextValue: string, cursor: number) => {
@@ -61,6 +64,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         }
         setMention({ start: cursor - match[2].length - 1, query: match[2] });
         setActiveIndex(0);
+        setKeyboardPreview(false);
     };
 
     const insertReference = (reference: CanvasResourceReference) => {
@@ -93,7 +97,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         // The highlight layer covers the textarea when showOverlay is active, so keep the textarea above it to preserve the native caret.
         ...(showOverlay ? { position: "relative", zIndex: 1, background: "transparent", backgroundColor: "transparent" } : {}),
     } as CSSProperties;
-    const menu = mention && candidates.length && textareaRef.current ? <MentionMenu textarea={textareaRef.current} caretIndex={mention.start} references={candidates} activeIndex={Math.min(activeIndex, candidates.length - 1)} theme={theme} onSelect={insertReference} /> : null;
+    const menu = mention && candidates.length && textareaRef.current ? <MentionMenu textarea={textareaRef.current} caretIndex={mention.start} references={candidates} activeIndex={Math.min(activeIndex, candidates.length - 1)} keyboardPreview={keyboardPreview} theme={theme} onActiveIndexChange={setActiveIndex} onSelect={insertReference} /> : null;
 
     return (
         <div className={`relative h-full w-full ${containerClassName || ""}`}>
@@ -153,11 +157,13 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                     if (mention && candidates.length) {
                         if (event.key === "ArrowDown") {
                             event.preventDefault();
+                            setKeyboardPreview(true);
                             setActiveIndex((index) => (index + 1) % candidates.length);
                             return;
                         }
                         if (event.key === "ArrowUp") {
                             event.preventDefault();
+                            setKeyboardPreview(true);
                             setActiveIndex((index) => (index - 1 + candidates.length) % candidates.length);
                             return;
                         }
@@ -213,8 +219,28 @@ function MentionHighlightText({ value, labels, placeholder }: { value: string; l
     );
 }
 
-function MentionMenu({ textarea, caretIndex, references, activeIndex, theme, onSelect }: { textarea: HTMLTextAreaElement; caretIndex: number; references: CanvasResourceReference[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onSelect: (reference: CanvasResourceReference) => void }) {
+function MentionMenu({ textarea, caretIndex, references, activeIndex, keyboardPreview, theme, onActiveIndexChange, onSelect }: { textarea: HTMLTextAreaElement; caretIndex: number; references: CanvasResourceReference[]; activeIndex: number; keyboardPreview: boolean; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onActiveIndexChange: (index: number) => void; onSelect: (reference: CanvasResourceReference) => void }) {
     const selectedRef = useRef(false);
+    const menuRef = useRef<HTMLDivElement>(null);
+    const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+    const [menuRect, setMenuRect] = useState<DOMRect | null>(null);
+
+    useEffect(() => {
+        setHoveredIndex(null);
+    }, [references]);
+
+    const previewIndex = hoveredIndex ?? (keyboardPreview ? activeIndex : null);
+    const previewRef = previewIndex !== null ? references[previewIndex] : null;
+    const previewItem: HoverMediaPreviewItem | null =
+        previewRef && (previewRef.kind === "image" || previewRef.kind === "video") && previewRef.previewUrl
+            ? { kind: previewRef.kind, src: previewRef.previewUrl, title: previewRef.title }
+            : null;
+
+    useEffect(() => {
+        if (previewIndex === null || !menuRef.current) return;
+        setMenuRect(menuRef.current.getBoundingClientRect());
+    }, [caretIndex, previewIndex, references]);
+
     const rect = textarea.getBoundingClientRect();
     const boundary = textarea.closest(".ant-modal-content")?.getBoundingClientRect() || { left: 8, top: 8, right: window.innerWidth - 8, bottom: window.innerHeight - 8 };
     const menuWidth = 256;
@@ -242,39 +268,49 @@ function MentionMenu({ textarea, caretIndex, references, activeIndex, theme, onS
     };
 
     return createPortal(
-        <div
-            data-canvas-resource-mention-menu="true"
-            className="fixed z-[120] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl backdrop-blur-md"
-            style={{ left, top, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-            onPointerDown={stopCanvasInteraction}
-            onMouseDown={stopCanvasInteraction}
-            onClick={(event) => event.stopPropagation()}
-        >
-            {references.map((reference, index) => (
-                <button
-                    key={reference.id}
-                    type="button"
-                    className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition"
-                    style={{ background: index === activeIndex ? theme.toolbar.activeBg : "transparent", color: index === activeIndex ? theme.toolbar.activeText : theme.node.text }}
-                    onPointerDown={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        selectReference(reference);
-                    }}
-                    onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        selectReference(reference);
-                    }}
-                >
-                    <ReferencePreview reference={reference} />
-                    <span className="min-w-0 flex-1">
-                        <span className="block font-medium">{reference.label}</span>
-                        <span className="block truncate opacity-65">{reference.text || reference.title}</span>
-                    </span>
-                </button>
-            ))}
-        </div>,
+        <>
+            <div
+                ref={menuRef}
+                data-canvas-resource-mention-menu="true"
+                className="fixed z-[1100] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl backdrop-blur-md"
+                style={{ left, top, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                onMouseLeave={() => setHoveredIndex(null)}
+                onPointerDown={stopCanvasInteraction}
+                onMouseDown={stopCanvasInteraction}
+                onClick={(event) => event.stopPropagation()}
+            >
+                {references.map((reference, index) => (
+                    <button
+                        key={reference.id}
+                        type="button"
+                        className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition"
+                        style={{ background: index === activeIndex ? theme.toolbar.activeBg : "transparent", color: index === activeIndex ? theme.toolbar.activeText : theme.node.text }}
+                        onMouseEnter={() => {
+                            setHoveredIndex(index);
+                            onActiveIndexChange(index);
+                            if (menuRef.current) setMenuRect(menuRef.current.getBoundingClientRect());
+                        }}
+                        onPointerDown={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            selectReference(reference);
+                        }}
+                        onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            selectReference(reference);
+                        }}
+                    >
+                        <ReferencePreview reference={reference} />
+                        <span className="min-w-0 flex-1">
+                            <span className="block font-medium">{reference.label}</span>
+                            <span className="block truncate opacity-65">{reference.text || reference.title}</span>
+                        </span>
+                    </button>
+                ))}
+            </div>
+            <CanvasHoverMediaPreview item={previewItem} anchorRect={menuRect} placement="side" />
+        </>,
         document.body,
     );
 }
