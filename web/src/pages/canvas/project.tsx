@@ -48,7 +48,7 @@ import { useAgentStore } from "@/stores/use-agent-store";
 import { flushCanvasLocalPersistence, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
 import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
-import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, reconcileNodePromptsOnReferenceChange, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, getConnectionTargetAnchor, getGroupWrapRect, normalizeConnection, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
@@ -1342,15 +1342,21 @@ function InfiniteCanvasPage() {
         (ids: Set<string>) => {
             if (!ids.size) return;
             const allIds = new Set(ids);
-            setNodes((prev) => {
-                const next = prev.filter((node) => !allIds.has(node.id));
-                return next.map((node) => {
+            const prevNodes = nodesRef.current;
+            const prevConnections = connectionsRef.current;
+            const filteredNodes = prevNodes
+                .filter((node) => !allIds.has(node.id))
+                .map((node) => {
                     const groupId = node.metadata?.groupId;
                     if (groupId && allIds.has(groupId)) return { ...node, metadata: { ...node.metadata, groupId: undefined } };
                     return node;
                 });
-            });
-            setConnections((prev) => prev.filter((conn) => !allIds.has(conn.fromNodeId) && !allIds.has(conn.toNodeId)));
+            const nextConnections = prevConnections.filter((conn) => !allIds.has(conn.fromNodeId) && !allIds.has(conn.toNodeId));
+            const nextNodes = reconcileNodePromptsOnReferenceChange(prevNodes, prevConnections, filteredNodes, nextConnections);
+            nodesRef.current = nextNodes;
+            connectionsRef.current = nextConnections;
+            setNodes(nextNodes);
+            setConnections(nextConnections);
             setSelectedNodeIds(new Set());
             setSelectedConnectionId(null);
             setHoveredNodeId((current) => (current && allIds.has(current) ? null : current));
@@ -1365,20 +1371,25 @@ function InfiniteCanvasPage() {
             setReferencePickerNodeId((current) => (current && allIds.has(current) ? null : current));
             setExpandedBatchNodeIds((current) => new Set([...current].filter((nodeId) => !allIds.has(nodeId))));
             setContextMenu((current) => (current?.type === "node" && allIds.has(current.nodeId) ? null : current));
-            cleanupCanvasFiles({ projectId, nodes: nodesRef.current.filter((node) => !allIds.has(node.id)), chatSessions });
+            cleanupCanvasFiles({ projectId, nodes: nextNodes, chatSessions });
         },
         [chatSessions, cleanupCanvasFiles, projectId],
     );
 
     const groupSelection = useCallback(() => {
         const selectedIds = selectedNodeIdsRef.current;
-        const members = collectGroupMemberNodes(selectedIds, nodesRef.current);
+        const prevNodes = nodesRef.current;
+        const prevConnections = connectionsRef.current;
+        const members = collectGroupMemberNodes(selectedIds, prevNodes);
         if (members.length < 2) return;
         const rect = getGroupWrapRect(members);
         const created = createCanvasNode(CanvasNodeType.Group, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
-        const result = applyGroupSelection(selectedIds, nodesRef.current, connectionsRef.current, { ...created, position: { x: rect.x, y: rect.y }, width: rect.width, height: rect.height });
+        const result = applyGroupSelection(selectedIds, prevNodes, prevConnections, { ...created, position: { x: rect.x, y: rect.y }, width: rect.width, height: rect.height });
         if (!result) return;
-        setNodes(result.nodes);
+        const nextNodes = reconcileNodePromptsOnReferenceChange(prevNodes, prevConnections, result.nodes, result.connections);
+        nodesRef.current = nextNodes;
+        connectionsRef.current = result.connections;
+        setNodes(nextNodes);
         setConnections(result.connections);
         setSelectedNodeIds(new Set(result.selectedIds));
         setSelectedConnectionId(null);
@@ -1388,9 +1399,14 @@ function InfiniteCanvasPage() {
     }, []);
 
     const ungroupSelection = useCallback((ids?: Set<string>) => {
-        const result = applyUngroupSelection(ids || selectedNodeIdsRef.current, nodesRef.current, connectionsRef.current);
+        const prevNodes = nodesRef.current;
+        const prevConnections = connectionsRef.current;
+        const result = applyUngroupSelection(ids || selectedNodeIdsRef.current, prevNodes, prevConnections);
         if (!result) return;
-        setNodes(result.nodes);
+        const nextNodes = reconcileNodePromptsOnReferenceChange(prevNodes, prevConnections, result.nodes, result.connections);
+        nodesRef.current = nextNodes;
+        connectionsRef.current = result.connections;
+        setNodes(nextNodes);
         setConnections(result.connections);
         setSelectedNodeIds(new Set(result.selectedIds));
         setSelectedConnectionId(null);
@@ -1400,13 +1416,27 @@ function InfiniteCanvasPage() {
     }, []);
 
     const deleteConnection = useCallback((connectionId: string) => {
-        setConnections((prev) => prev.filter((conn) => conn.id !== connectionId));
+        const prevNodes = nodesRef.current;
+        const prevConnections = connectionsRef.current;
+        const nextConnections = prevConnections.filter((conn) => conn.id !== connectionId);
+        const nextNodes = reconcileNodePromptsOnReferenceChange(prevNodes, prevConnections, prevNodes, nextConnections);
+        nodesRef.current = nextNodes;
+        connectionsRef.current = nextConnections;
+        if (nextNodes !== prevNodes) setNodes(nextNodes);
+        setConnections(nextConnections);
         setSelectedConnectionId((current) => (current === connectionId ? null : current));
         setContextMenu((current) => (current?.type === "connection" && current.connectionId === connectionId ? null : current));
     }, []);
 
     const disconnectNodeReference = useCallback((fromNodeId: string, toNodeId: string) => {
-        setConnections((prev) => prev.filter((connection) => connection.fromNodeId !== fromNodeId || connection.toNodeId !== toNodeId));
+        const prevNodes = nodesRef.current;
+        const prevConnections = connectionsRef.current;
+        const nextConnections = prevConnections.filter((connection) => connection.fromNodeId !== fromNodeId || connection.toNodeId !== toNodeId);
+        const nextNodes = reconcileNodePromptsOnReferenceChange(prevNodes, prevConnections, prevNodes, nextConnections);
+        nodesRef.current = nextNodes;
+        connectionsRef.current = nextConnections;
+        if (nextNodes !== prevNodes) setNodes(nextNodes);
+        setConnections(nextConnections);
     }, []);
 
     const startNodeReferenceSelection = useCallback((nodeId: string) => {

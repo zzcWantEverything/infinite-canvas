@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowUp, LoaderCircle, Maximize2, RefreshCw, Square } from "lucide-react";
 import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
@@ -51,14 +51,27 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
     const isEditingExistingContent = hasTextContent || hasImageContent;
-    const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
+    const externalPrompt = node.metadata?.composerContent ?? node.metadata?.prompt ?? "";
+    const [prompt, setPrompt] = useState(externalPrompt);
     const [expanded, setExpanded] = useState(false);
+    const lastNodeIdRef = useRef(node.id);
+    const lastExternalPromptRef = useRef(externalPrompt);
 
-    // Restore prompts only when switching nodes; preserve the current input after generation on the same node.
+    // Sync on node switch or when external actions (disconnecting/deleting a reference, undo/redo) remap the prompt;
+    // keep the user's editable prompt intact while generation writes expanded prompts under loading status.
     useEffect(() => {
-        setPrompt(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [node.id]);
+        const switchedNode = lastNodeIdRef.current !== node.id;
+        const externalChanged = lastExternalPromptRef.current !== externalPrompt;
+        lastNodeIdRef.current = node.id;
+        lastExternalPromptRef.current = externalPrompt;
+        if (switchedNode) {
+            setPrompt(externalPrompt);
+            return;
+        }
+        if (externalChanged && !isRunning && node.metadata?.status !== "loading") {
+            setPrompt(externalPrompt);
+        }
+    }, [externalPrompt, isRunning, node.id, node.metadata?.status]);
 
     const updatePrompt = (value: string) => {
         setPrompt(value);

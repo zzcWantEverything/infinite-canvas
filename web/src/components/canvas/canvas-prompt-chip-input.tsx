@@ -517,7 +517,7 @@ function placeCaretAtEnd(element: HTMLElement) {
 // Split value into text fragments and matching active labels, which are already sorted by descending length.
 function parseTokens(value: string, labels: string[]): Token[] {
     if (!labels.length) return value ? [{ type: "text", value }] : [];
-    const escaped = labels.map(escapeRegExp).join("|");
+    const escaped = labels.map((label) => `${escapeRegExp(label)}${/\d$/.test(label) ? "(?!\\d)" : ""}`).join("|");
     const pattern = new RegExp(`(${escaped})`, "g");
     const tokens: Token[] = [];
     let lastIndex = 0;
