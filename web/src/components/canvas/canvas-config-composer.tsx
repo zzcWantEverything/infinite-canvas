@@ -39,17 +39,21 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
+    const hoveredChipElRef = useRef<HTMLElement | null>(null);
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
     const [keyboardPreview, setKeyboardPreview] = useState(false);
     const [chipHover, setChipHover] = useState<{ item: HoverMediaPreviewItem; rect: DOMRect } | null>(null);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
 
-    const handleChipHover = (item: HoverMediaPreviewItem | null, rect?: DOMRect) => {
-        setChipHover(item && rect ? { item, rect } : null);
+    const clearChipHover = () => {
+        if (!hoveredChipElRef.current) return;
+        hoveredChipElRef.current = null;
+        setChipHover(null);
     };
 
     const openImagePreview = (url: string) => {
+        hoveredChipElRef.current = null;
         setChipHover(null);
         setImagePreview(url);
     };
@@ -66,7 +70,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
         if (document.activeElement === editorRef.current) return;
         const editor = editorRef.current;
         if (!editor) return;
-        setChipHover(null);
+        clearChipHover();
         editor.textContent = "";
         tokens.forEach((token) => {
             if (token.type === "text") {
@@ -74,7 +78,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                 return;
             }
             const input = referenceById.get(token.nodeId);
-            if (input) editor.append(createReferenceChip(input, inputs, theme, openImagePreview, handleChipHover));
+            if (input) editor.append(createReferenceChip(input, inputs, theme, openImagePreview));
         });
     }, [inputs, referenceById, theme, tokens]);
 
@@ -93,7 +97,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
             closeMention();
             return;
         }
-        setChipHover(null);
+        clearChipHover();
         setMention({ query: match[1] || "" });
         setActiveIndex(0);
         setKeyboardPreview(false);
@@ -109,7 +113,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
         const editor = editorRef.current;
         if (!editor) return;
         removeActiveMention();
-        const chip = createReferenceChip(input, inputs, theme, openImagePreview, handleChipHover);
+        const chip = createReferenceChip(input, inputs, theme, openImagePreview);
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -156,6 +160,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                     className="thin-scrollbar min-h-28 max-h-72 w-full overflow-y-auto overscroll-contain whitespace-pre-wrap break-words px-3 py-2 text-sm leading-7 outline-none"
                     style={{ color: theme.node.text }}
                     onInput={() => {
+                        clearChipHover();
                         if (!composingRef.current) syncFromEditor();
                     }}
                     onCompositionStart={() => {
@@ -193,12 +198,32 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                         }
                         if ((event.key === "Backspace" || event.key === "Delete") && deleteAdjacentReference(event.key)) {
                             event.preventDefault();
+                            clearChipHover();
                             requestAnimationFrame(syncFromEditor);
                             return;
                         }
                         requestAnimationFrame(syncMention);
                     }}
-                    onScroll={() => setChipHover(null)}
+                    onMouseOver={(event: MouseEvent<HTMLDivElement>) => {
+                        const chip = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-reference-node-id]") : null;
+                        if (!chip) {
+                            clearChipHover();
+                            return;
+                        }
+                        if (chip === hoveredChipElRef.current) return;
+                        const input = chip.dataset.referenceNodeId ? referenceById.get(chip.dataset.referenceNodeId) : undefined;
+                        if (input?.type === "image" && input.image?.dataUrl) {
+                            hoveredChipElRef.current = chip;
+                            setChipHover({ item: { kind: "image", src: input.image.dataUrl, title: input.title }, rect: chip.getBoundingClientRect() });
+                        } else if (input?.type === "video" && input.video?.url) {
+                            hoveredChipElRef.current = chip;
+                            setChipHover({ item: { kind: "video", src: input.video.url, title: input.title }, rect: chip.getBoundingClientRect() });
+                        } else {
+                            clearChipHover();
+                        }
+                    }}
+                    onMouseLeave={clearChipHover}
+                    onScroll={clearChipHover}
                     onBlur={() => window.setTimeout(closeMention, 120)}
                 />
                 {mention && candidates.length ? <MentionMenu inputs={candidates} allInputs={inputs} activeIndex={Math.min(activeIndex, candidates.length - 1)} keyboardPreview={keyboardPreview} theme={theme} onActiveIndexChange={setActiveIndex} onSelect={insertReference} /> : null}
@@ -291,7 +316,7 @@ function ResourcePreview({ input }: { input: NodeGenerationInput }) {
     );
 }
 
-function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationInput[], theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void, onChipHover: (item: HoverMediaPreviewItem | null, rect?: DOMRect) => void) {
+function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationInput[], theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
     wrapper.dataset.referenceNodeId = input.nodeId;
@@ -305,18 +330,13 @@ function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationI
         image.className = "size-6 rounded object-cover";
         wrapper.className = "mx-px inline-flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded align-middle";
         wrapper.appendChild(image);
-        wrapper.addEventListener("mouseenter", () => {
-            onChipHover({ kind: "image", src: previewUrl, title: input.title }, wrapper.getBoundingClientRect());
-        });
-        wrapper.addEventListener("mouseleave", () => {
-            onChipHover(null);
-        });
         wrapper.addEventListener("click", (event) => {
             event.preventDefault();
             event.stopPropagation();
             onImagePreview(previewUrl);
         });
     } else {
+        wrapper.className = `mx-px inline-flex h-7 max-w-40 items-center justify-center overflow-hidden rounded-md border px-1 text-xs leading-none align-middle${input.type === "video" && input.video?.url ? " cursor-pointer" : ""}`;
         wrapper.title = input.type === "group" ? input.title : input.text || input.title;
         const text = document.createElement("span");
         text.className = "block truncate";

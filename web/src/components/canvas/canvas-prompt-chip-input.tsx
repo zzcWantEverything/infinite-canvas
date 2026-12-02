@@ -36,6 +36,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
+    const hoveredChipElRef = useRef<HTMLElement | null>(null);
     // Track the last value emitted to the parent. An identical focused value is this component's own echo,
     // so skip rebuilding to preserve the caret and IME. Rebuild external changes even while focused.
     const lastEmittedRef = useRef(value);
@@ -45,11 +46,14 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
     const [chipHover, setChipHover] = useState<{ item: HoverMediaPreviewItem; rect: DOMRect } | null>(null);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
 
-    const handleChipHover = (item: HoverMediaPreviewItem | null, rect?: DOMRect) => {
-        setChipHover(item && rect ? { item, rect } : null);
+    const clearChipHover = () => {
+        if (!hoveredChipElRef.current) return;
+        hoveredChipElRef.current = null;
+        setChipHover(null);
     };
 
     const openImagePreview = (url: string) => {
+        hoveredChipElRef.current = null;
         setChipHover(null);
         setImagePreview(url);
     };
@@ -72,7 +76,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
         const editor = editorRef.current;
         if (!editor) return;
         if (document.activeElement === editor && value === lastEmittedRef.current) return;
-        setChipHover(null);
+        clearChipHover();
         editor.textContent = "";
         tokens.forEach((token) => {
             if (token.type === "text") {
@@ -80,7 +84,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                 return;
             }
             const reference = referenceByLabel.get(token.label);
-            if (reference) editor.append(createReferenceChip(reference, theme, openImagePreview, handleChipHover));
+            if (reference) editor.append(createReferenceChip(reference, theme, openImagePreview));
             else editor.append(document.createTextNode(token.label));
         });
         lastEmittedRef.current = value;
@@ -105,7 +109,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
             closeMention();
             return;
         }
-        setChipHover(null);
+        clearChipHover();
         setMention({ query: match[1] || "", rect: caretRect() });
         setActiveIndex(0);
         setKeyboardPreview(false);
@@ -121,7 +125,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
         const editor = editorRef.current;
         if (!editor) return;
         removeActiveMention();
-        const chip = createReferenceChip(reference, theme, openImagePreview, handleChipHover);
+        const chip = createReferenceChip(reference, theme, openImagePreview);
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -158,6 +162,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                 className={`${className || ""} overflow-y-auto whitespace-pre-wrap break-words outline-none`}
                 style={{ ...style, cursor: "text" }}
                 onInput={() => {
+                    clearChipHover();
                     if (!composingRef.current) syncFromEditor();
                 }}
                 onCompositionStart={() => {
@@ -196,6 +201,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                     }
                     if ((event.key === "Backspace" || event.key === "Delete") && deleteAdjacentReference(event.key)) {
                         event.preventDefault();
+                        clearChipHover();
                         requestAnimationFrame(syncFromEditor);
                         return;
                     }
@@ -206,7 +212,23 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                     }
                     requestAnimationFrame(syncMention);
                 }}
-                onScroll={() => setChipHover(null)}
+                onMouseOver={(event: MouseEvent<HTMLDivElement>) => {
+                    const chip = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-ref-label]") : null;
+                    if (!chip) {
+                        clearChipHover();
+                        return;
+                    }
+                    if (chip === hoveredChipElRef.current) return;
+                    const reference = chip.dataset.refLabel ? referenceByLabel.get(chip.dataset.refLabel) : undefined;
+                    if (reference && (reference.kind === "image" || reference.kind === "video") && reference.previewUrl) {
+                        hoveredChipElRef.current = chip;
+                        setChipHover({ item: { kind: reference.kind, src: reference.previewUrl, title: reference.title }, rect: chip.getBoundingClientRect() });
+                    } else {
+                        clearChipHover();
+                    }
+                }}
+                onMouseLeave={clearChipHover}
+                onScroll={clearChipHover}
                 onBlur={() => window.setTimeout(closeMention, 120)}
             />
             {mention && candidates.length ? (
@@ -321,7 +343,7 @@ function ReferencePreview({ reference }: { reference: CanvasResourceReference })
     );
 }
 
-function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void, onChipHover: (item: HoverMediaPreviewItem | null, rect?: DOMRect) => void) {
+function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
     wrapper.dataset.refLabel = reference.label;
@@ -333,19 +355,13 @@ function createReferenceChip(reference: CanvasResourceReference, theme: (typeof 
         image.className = "size-6 rounded object-cover";
         wrapper.className = "mx-px inline-flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded align-middle";
         wrapper.appendChild(image);
-        wrapper.addEventListener("mouseenter", () => {
-            onChipHover({ kind: "image", src: previewUrl, title: reference.title }, wrapper.getBoundingClientRect());
-        });
-        wrapper.addEventListener("mouseleave", () => {
-            onChipHover(null);
-        });
         wrapper.addEventListener("click", (event) => {
             event.preventDefault();
             event.stopPropagation();
             onImagePreview(previewUrl);
         });
     } else {
-        wrapper.className = "mx-px inline-flex h-6 max-w-40 items-center justify-center overflow-hidden rounded-md border px-1 text-xs leading-none align-middle";
+        wrapper.className = `mx-px inline-flex h-6 max-w-40 items-center justify-center overflow-hidden rounded-md border px-1 text-xs leading-none align-middle${reference.kind === "video" && reference.previewUrl ? " cursor-pointer" : ""}`;
         Object.assign(wrapper.style, { background: theme.toolbar.panel, borderColor: theme.node.stroke, color: theme.node.text } as CSSProperties);
         wrapper.title = reference.text || reference.title;
         const text = document.createElement("span");
