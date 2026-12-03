@@ -9,8 +9,10 @@ import { canvasThemes } from "@/lib/canvas-theme";
 const AGENT_PLUGIN_MARKETPLACE_ADD_COMMAND = "codex plugin marketplace add zzcWantEverything/infinite-canvas";
 const AGENT_PLUGIN_ADD_COMMAND = "codex plugin add infinite-canvas@infinite-canvas-local";
 const AGENT_MCP_ADD_COMMAND = "codex mcp add infinite-canvas -- npx -y @basketikun/canvas-agent@latest mcp";
+const AGENT_CLAUDE_MCP_ADD_COMMAND = "claude mcp add --scope user --transport stdio infinite-canvas -- npx -y @basketikun/canvas-agent@latest mcp";
 const AGENT_PLUGIN_REMOVE_COMMAND = "codex plugin remove infinite-canvas";
 const AGENT_MCP_REMOVE_COMMAND = "codex mcp remove infinite-canvas";
+const AGENT_CLAUDE_MCP_REMOVE_COMMAND = "claude mcp remove --scope user infinite-canvas";
 
 export function AgentConnectView({
     theme,
@@ -35,20 +37,17 @@ export function AgentConnectView({
     onTokenChange: (value: string) => void;
     onToggleEnabled: () => void;
 }) {
-    const { t, i18n } = useTranslation();
+    const { t } = useTranslation();
     const { message } = App.useApp();
-    const isEn = (i18n.resolvedLanguage ?? i18n.language ?? "").toLowerCase().startsWith("en");
-    const pluginText = isEn
-        ? "Install the infinite-canvas plugin in the Codex app and launch the canvas through it. The plugin starts the local Agent and supplies the connection details automatically."
-        : "在 Codex app 安装 infinite-canvas 插件后，通过插件启动画布，插件会自动启动本地 Agent 并带上连接信息。";
     const steps: Array<{ title: string; text: string; commands: Array<{ label?: string; command: string }> }> = [
         {
             title: t("agent.connect.pluginTitle"),
-            text: pluginText,
+            text: t("agent.connect.pluginText"),
             commands: [
-                { label: isEn ? "Add source" : "添加插件源", command: AGENT_PLUGIN_MARKETPLACE_ADD_COMMAND },
-                { label: isEn ? "Install plugin" : "安装插件", command: AGENT_PLUGIN_ADD_COMMAND },
-                { label: isEn ? "Add manual MCP" : "手动添加 MCP", command: AGENT_MCP_ADD_COMMAND },
+                { label: t("agent.connect.addMarketplace"), command: AGENT_PLUGIN_MARKETPLACE_ADD_COMMAND },
+                { label: t("agent.connect.installPlugin"), command: AGENT_PLUGIN_ADD_COMMAND },
+                { label: t("agent.connect.addCodexMcp"), command: AGENT_MCP_ADD_COMMAND },
+                { label: t("agent.connect.addClaudeMcp"), command: AGENT_CLAUDE_MCP_ADD_COMMAND },
             ],
         },
         {
@@ -76,7 +75,7 @@ export function AgentConnectView({
             </Tooltip>
         </div>
     );
-    const codexPluginReminder = (
+    const agentPluginReminder = (
         <div className="rounded-lg border px-3 py-2.5 text-xs leading-5" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
             <div className="font-medium" style={{ color: theme.node.text }}>
                 {t("agent.connect.pluginReminder")}
@@ -85,6 +84,7 @@ export function AgentConnectView({
             <div className="mt-2 grid gap-1.5">
                 {renderCommandRow(AGENT_PLUGIN_REMOVE_COMMAND, t("agent.connect.removePlugin"))}
                 {renderCommandRow(AGENT_MCP_REMOVE_COMMAND, t("agent.connect.removeMcp"))}
+                {renderCommandRow(AGENT_CLAUDE_MCP_REMOVE_COMMAND, t("agent.connect.removeClaudeMcp"))}
             </div>
         </div>
     );
@@ -111,7 +111,7 @@ export function AgentConnectView({
                                     </div>
                                 ) : null}
                             </div>
-                            {index === 0 ? codexPluginReminder : null}
+                            {index === 0 ? agentPluginReminder : null}
                         </Fragment>
                     ))}
                 </div>
