@@ -110,22 +110,6 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
     }, [capability, serverModels, catalogVersion]);
     const usingServerOptions = serverOptions.length > 0;
     const options = usingServerOptions ? serverOptions : configOptions;
-    const optionGroups = useMemo(
-        () =>
-            groupModelOptions(
-                options.map((option) => {
-                    const name = modelOptionName(option);
-                    const card = catalogGroupOf(name);
-                    return {
-                        value: option,
-                        name,
-                        card: card ? { key: card.model, displayName: card.display_name, variantCount: card.variants.length } : null,
-                        variantDisplayName: catalogVariant(name)?.display_name ?? null,
-                    };
-                }),
-            ),
-        [options, catalogVersion],
-    );
 
     // 价格快照与视频面板同源（/api/pricing 计费表达式 × 分组倍率），下拉里报的价位
     // 必须和面板算出来的一致，否则用户会以为哪边算错了。
@@ -146,7 +130,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
     // 条目副标题（参考素材上限）+ 右侧价位。只写模型真正声明过的东西：目录里没写的字段
     // 当「没声明」跳过，不编成「不支持」，否则会把能传视频的模型标成不能传。
     const optionSummaries = useMemo(() => {
-        const summaries = new Map<string, { detail: string; price: string; stockRemaining: number | null }>();
+        const summaries = new Map<string, { detail: string; price: string; stockRemaining: number | null; sortPrice: number | null }>();
         const unsupported = t("settingsPanels.model.detailUnsupported");
         for (const option of options) {
             const name = modelOptionName(option);
@@ -168,13 +152,38 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 : entry
                   ? t("settingsPanels.model.pricePerUsage")
                   : "";
+            const sortPrice =
+                estimate && Number.isFinite(estimate.value)
+                    ? estimate.unit === "second"
+                        ? estimate.value * 5
+                        : estimate.value
+                    : null;
             const stockRemaining = catalogVariantStock(name)?.remaining ?? null;
-            if (parts.length || price || stockRemaining !== null) {
-                summaries.set(option, { detail: parts.join(" · "), price, stockRemaining });
+            if (parts.length || price || stockRemaining !== null || sortPrice !== null) {
+                summaries.set(option, { detail: parts.join(" · "), price, stockRemaining, sortPrice });
             }
         }
         return summaries;
     }, [options, pricing, catalogVersion, t, config.vquality, config.size]);
+
+    const optionGroups = useMemo(
+        () =>
+            groupModelOptions(
+                options.map((option) => {
+                    const name = modelOptionName(option);
+                    const card = catalogGroupOf(name);
+                    return {
+                        value: option,
+                        name,
+                        card: card ? { key: card.model, displayName: card.display_name, variantCount: card.variants.length } : null,
+                        variantDisplayName: catalogVariant(name)?.display_name ?? null,
+                        sortPrice: optionSummaries.get(option)?.sortPrice ?? null,
+                    };
+                }),
+                { sortVideoItems: capability === "video" },
+            ),
+        [options, catalogVersion, optionSummaries, capability],
+    );
 
     // 当有服务器模型列表时，把 current 规范化到列表格式，保证 Radix Select 能找到匹配项。
     const current = useMemo(() => {
@@ -196,10 +205,15 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             return;
         }
         if (current) return;
-        const fallback = capability === "image" ? pickPreferredImageModelOption(options) : "";
+        const fallback =
+            capability === "image"
+                ? pickPreferredImageModelOption(options)
+                : capability === "video"
+                  ? optionGroups[0]?.items[0]?.value || ""
+                  : "";
         onChange(fallback || options[0]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [usingServerOptions, current, options, allowDefault, value, capability]);
+    }, [usingServerOptions, current, options, optionGroups, allowDefault, value, capability]);
     const pickerPlaceholder = placeholder || t("settingsPanels.model.select");
     const defaultText = defaultLabel || pickerPlaceholder;
     const triggerText = current ? modelOptionLabel(config, current) : allowDefault && defaultLabel ? defaultLabel : pickerPlaceholder;

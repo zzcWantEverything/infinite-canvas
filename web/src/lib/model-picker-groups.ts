@@ -20,6 +20,8 @@ export type ModelPickerOptionMeta = {
     card: { key: string; displayName: string; variantCount: number } | null;
     /** 这条线路在目录里的展示名。 */
     variantDisplayName: string | null;
+    /** 列表排序用的估算单价（按次单价，或按秒单价×5）；未知为 null。 */
+    sortPrice?: number | null;
 };
 
 export type ModelPickerGroup = {
@@ -36,11 +38,20 @@ const DISPLAY_SEPARATOR = " · ";
 const DYNAMIC_PROMO_PATTERN = /^model-\d+$/;
 const PROMO_GROUP_LABEL = "特惠优选";
 const PROMO_GROUP_KEY = `override:${PROMO_GROUP_LABEL}`;
+const DAILY_PROMO_GROUP_LABEL = "今日特惠";
+
+type MutableModelPickerItem = {
+    value: string;
+    label?: string;
+    fullLabel: string;
+    sortPrice: number | null;
+    order: number;
+};
 
 type MutableModelPickerGroup = {
     key: string;
     label: string;
-    items: Array<{ value: string; label?: string }>;
+    items: MutableModelPickerItem[];
 };
 
 /** 分组标题里已经写了「特惠」，条目名再去掉重复的「特惠版」前缀。 */
@@ -52,7 +63,7 @@ function appendGroupItem(
     groups: Map<string, MutableModelPickerGroup>,
     key: string,
     label: string,
-    item: { value: string; label?: string },
+    item: MutableModelPickerItem,
 ) {
     const existing = groups.get(key);
     if (existing) {
@@ -62,6 +73,17 @@ function appendGroupItem(
         return;
     }
     groups.set(key, { key, label, items: [item] });
+}
+
+function videoItemBucket(text: string): number {
+    if (text.includes("全模态旗舰")) return 0;
+    if (/(?:seedance|sd)\s*2\.5/i.test(text)) return 1;
+    if (/(?:seedance|sd)\s*2\.0/i.test(text)) return 2;
+    return 3;
+}
+
+function comparablePrice(price: number | null | undefined): number {
+    return typeof price === "number" && Number.isFinite(price) ? price : Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -78,12 +100,16 @@ export function splitModelDisplayName(displayName: string) {
 
 /**
  * 按「variant_group 卡片 → 动态特惠归组 → 展示名前缀 → 自身」的优先级把下拉项归组。
- * 「特惠优选」统一合并并固定置顶；其余分组沿用入参顺序（第一条出现的项决定该组在列表里的位置）。
+ * 「特惠优选」统一合并并固定置顶；视频列表按「全模态旗舰 → 2.5 按价格升序 → 2.0 按价格升序 → 其他按价格升序」排序。
  */
-export function groupModelOptions(options: ModelPickerOptionMeta[]): ModelPickerGroup[] {
+export function groupModelOptions(
+    options: ModelPickerOptionMeta[],
+    config?: { sortVideoItems?: boolean },
+): ModelPickerGroup[] {
     const groups = new Map<string, MutableModelPickerGroup>();
 
-    for (const option of options) {
+    options.forEach((option, order) => {
+        const sortPrice = option.sortPrice ?? null;
         const isExplicitVariantGroup = Boolean(
             option.card && (option.card.variantCount > 1 || option.card.key !== option.name)
         );
@@ -98,8 +124,11 @@ export function groupModelOptions(options: ModelPickerOptionMeta[]): ModelPicker
             appendGroupItem(groups, key, isPromoCard ? PROMO_GROUP_LABEL : option.card.displayName, {
                 value: option.value,
                 label,
+                fullLabel: rawLabel,
+                sortPrice,
+                order,
             });
-            continue;
+            return;
         }
 
         const displayName = option.variantDisplayName ?? option.card?.displayName ?? option.name;
@@ -108,8 +137,11 @@ export function groupModelOptions(options: ModelPickerOptionMeta[]): ModelPicker
             appendGroupItem(groups, PROMO_GROUP_KEY, PROMO_GROUP_LABEL, {
                 value: option.value,
                 label,
+                fullLabel: displayName,
+                sortPrice,
+                order,
             });
-            continue;
+            return;
         }
 
         // 单线路卡片的卡片名和线路名是同一串字，去看展示名里有没有「分组 · 线路名」的写法。
@@ -122,9 +154,14 @@ export function groupModelOptions(options: ModelPickerOptionMeta[]): ModelPicker
             : split
               ? `prefix:${split.label}`
               : option.card?.key || option.name;
-        const item = { value: option.value, label: split ? split.rest : (option.variantDisplayName ?? undefined) };
-        appendGroupItem(groups, key, isPromoGroup ? PROMO_GROUP_LABEL : groupLabel, item);
-    }
+        appendGroupItem(groups, key, isPromoGroup ? PROMO_GROUP_LABEL : groupLabel, {
+            value: option.value,
+            label: split ? split.rest : (option.variantDisplayName ?? undefined),
+            fullLabel: displayName,
+            sortPrice,
+            order,
+        });
+    });
 
     const ordered = Array.from(groups.values());
     const promoIndex = ordered.findIndex((group) => group.key === PROMO_GROUP_KEY || group.label === PROMO_GROUP_LABEL);
@@ -133,10 +170,30 @@ export function groupModelOptions(options: ModelPickerOptionMeta[]): ModelPicker
         ordered.unshift(promoGroup);
     }
 
+    if (config?.sortVideoItems) {
+        const dailyPromoIndex = ordered.findIndex((group) => group.label.trim() === DAILY_PROMO_GROUP_LABEL);
+        const targetIndex = ordered[0]?.key === PROMO_GROUP_KEY || ordered[0]?.label === PROMO_GROUP_LABEL ? 1 : 0;
+        if (dailyPromoIndex > targetIndex) {
+            const [dailyGroup] = ordered.splice(dailyPromoIndex, 1);
+            ordered.splice(targetIndex, 0, dailyGroup);
+        }
+
+        for (const group of ordered) {
+            group.items.sort((a, b) => {
+                const bucketDiff = videoItemBucket(a.fullLabel) - videoItemBucket(b.fullLabel);
+                if (bucketDiff !== 0) return bucketDiff;
+                const priceDiff = comparablePrice(a.sortPrice) - comparablePrice(b.sortPrice);
+                if (priceDiff !== 0) return priceDiff;
+                return a.order - b.order;
+            });
+        }
+    }
+
     return ordered.map((group) => {
-        const [first] = group.items;
+        const items = group.items.map(({ value, label }) => ({ value, label }));
+        const [first] = items;
         // 单条目时，标题写的就是它自己的名字，加标题只是多占一行。
-        const header = group.items.length > 1 || (first.label !== undefined && first.label !== group.label);
-        return { ...group, header };
+        const header = items.length > 1 || (first.label !== undefined && first.label !== group.label);
+        return { key: group.key, label: group.label, items, header };
     });
 }
