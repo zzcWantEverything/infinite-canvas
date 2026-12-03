@@ -1,5 +1,7 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -67,8 +69,9 @@ export class CodexAppClient {
 
     /** 启动并初始化 Codex app-server。 */
     static async start(emit: AgentEmit, onExit: () => void) {
-        logger.info("Starting Codex app-server", { executable: process.execPath, codex: codexBin() });
-        const child = spawn(process.execPath, [codexBin(), "app-server", "--stdio"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+        const launch = resolveCodexAppServerSpawn();
+        logger.info("Starting Codex app-server", { executable: launch.command, args: launch.args });
+        const child = spawn(launch.command, launch.args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
         const client = new CodexAppClient(child, emit);
         let stopped = false;
         const stop = () => {
@@ -892,6 +895,145 @@ function parseMaybeJson(value: unknown) {
     } catch {
         return value;
     }
+}
+
+type CodexLaunchSpec = { command: string; args: string[] };
+type CodexCandidate = { command: string; prefixArgs: string[] };
+
+let cachedCodexLaunch: CodexLaunchSpec | null = null;
+
+/** Selects the stdio transport flags supported by the resolved Codex CLI. */
+export function selectAppServerArgs(helpText: string): string[] {
+    if (helpText.includes("--listen")) return ["app-server", "--listen", "stdio://"];
+    if (helpText.includes("--stdio")) return ["app-server", "--stdio"];
+    return ["app-server"];
+}
+
+function parseCodexVersion(raw: string): { core: [number, number, number]; pre: string[] } | null {
+    const match = raw.match(/(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
+    if (!match) return null;
+    return {
+        core: [Number(match[1]), Number(match[2]), Number(match[3])],
+        pre: match[4] ? match[4].split(".") : [],
+    };
+}
+
+/** Compares two Codex CLI version strings (returns >0 if left > right). */
+export function compareCodexVersion(left: string, right: string): number {
+    const a = parseCodexVersion(left);
+    const b = parseCodexVersion(right);
+    if (!a || !b) return a ? 1 : b ? -1 : 0;
+    for (let i = 0; i < 3; i++) {
+        if (a.core[i] !== b.core[i]) return a.core[i] - b.core[i];
+    }
+    if (!a.pre.length && !b.pre.length) return 0;
+    if (!a.pre.length) return 1;
+    if (!b.pre.length) return -1;
+    const len = Math.max(a.pre.length, b.pre.length);
+    for (let i = 0; i < len; i++) {
+        if (i >= a.pre.length) return -1;
+        if (i >= b.pre.length) return 1;
+        const pa = a.pre[i];
+        const pb = b.pre[i];
+        const na = /^\d+$/.test(pa);
+        const nb = /^\d+$/.test(pb);
+        if (na && nb) {
+            const diff = Number(pa) - Number(pb);
+            if (diff !== 0) return diff;
+        } else if (na !== nb) {
+            return na ? -1 : 1;
+        } else if (pa !== pb) {
+            return pa < pb ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+function probeCodexVersion(candidate: CodexCandidate): string | null {
+    try {
+        return execFileSync(candidate.command, [...candidate.prefixArgs, "--version"], {
+            encoding: "utf8",
+            timeout: 5000,
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+        }).trim();
+    } catch {
+        return null;
+    }
+}
+
+function collectFallbackCodexCandidates(): CodexCandidate[] {
+    const raw: CodexCandidate[] = [{ command: process.platform === "win32" ? "codex.exe" : "codex", prefixArgs: [] }];
+    if (process.platform === "win32") {
+        if (process.env.LOCALAPPDATA) {
+            const binDir = path.join(process.env.LOCALAPPDATA, "OpenAI", "Codex", "bin");
+            try {
+                for (const entry of readdirSync(binDir, { withFileTypes: true })) {
+                    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+                    const versioned = path.join(binDir, entry.name, "codex.exe");
+                    if (existsSync(versioned)) raw.push({ command: versioned, prefixArgs: [] });
+                }
+            } catch {
+                // Ignore missing Codex Desktop bin directory
+            }
+            const rootDesktop = path.join(binDir, "codex.exe");
+            if (existsSync(rootDesktop)) raw.push({ command: rootDesktop, prefixArgs: [] });
+        }
+        const pluginAppServer = path.join(os.homedir(), ".codex", "plugins", ".plugin-appserver", "codex.exe");
+        if (existsSync(pluginAppServer)) raw.push({ command: pluginAppServer, prefixArgs: [] });
+    }
+    const seen = new Set<string>();
+    return raw.filter((item) => {
+        const key = `${process.platform === "win32" ? item.command.toLowerCase() : item.command}\0${item.prefixArgs.join("\0")}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+}
+
+/** Resolves a runnable Codex executable (preferring newest fallback on failure) and probes its app-server flags. */
+function resolveCodexAppServerSpawn(): CodexLaunchSpec {
+    if (cachedCodexLaunch) return cachedCodexLaunch;
+    const bundled: CodexCandidate = { command: process.execPath, prefixArgs: [codexBin()] };
+    const priorityCandidates: CodexCandidate[] = [];
+    const override = process.env.CODEX_BIN?.trim();
+    if (override) priorityCandidates.push({ command: override, prefixArgs: [] });
+    priorityCandidates.push(bundled);
+
+    let selected: CodexCandidate | null = null;
+    for (const candidate of priorityCandidates) {
+        if (probeCodexVersion(candidate) !== null) {
+            selected = candidate;
+            break;
+        }
+    }
+
+    if (!selected) {
+        let bestVersion = "";
+        for (const candidate of collectFallbackCodexCandidates()) {
+            const versionOutput = probeCodexVersion(candidate);
+            if (versionOutput === null) continue;
+            if (!selected || compareCodexVersion(versionOutput, bestVersion) > 0) {
+                selected = candidate;
+                bestVersion = versionOutput;
+            }
+        }
+    }
+
+    const chosen = selected ?? bundled;
+    let helpText = "";
+    try {
+        helpText = execFileSync(chosen.command, [...chosen.prefixArgs, "app-server", "--help"], {
+            encoding: "utf8",
+            timeout: 5000,
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+        });
+    } catch {
+        helpText = "";
+    }
+    cachedCodexLaunch = { command: chosen.command, args: [...chosen.prefixArgs, ...selectAppServerArgs(helpText)] };
+    return cachedCodexLaunch;
 }
 
 /** 定位当前依赖中 Codex CLI 的执行文件。 */

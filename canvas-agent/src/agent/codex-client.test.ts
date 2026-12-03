@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CodexAppClient } from "./codex-client.js";
+import { CodexAppClient, compareCodexVersion, selectAppServerArgs } from "./codex-client.js";
 import { assertDraftHasNoSensitiveValues, canvasSkillSource } from "./codex.js";
 
 type TestClient = {
@@ -940,3 +940,16 @@ function eventScope(payload: unknown) {
 function eventType(payload: unknown) {
     return payload && typeof payload === "object" ? (payload as Record<string, unknown>).type : undefined;
 }
+
+test("selectAppServerArgs 按帮助文本选择 stdio 传输参数", () => {
+    assert.deepEqual(selectAppServerArgs("Options:\n  --listen <URL>  [default: stdio://]"), ["app-server", "--listen", "stdio://"]);
+    assert.deepEqual(selectAppServerArgs("Options:\n  --stdio  Use stdio"), ["app-server", "--stdio"]);
+    assert.deepEqual(selectAppServerArgs(""), ["app-server"]);
+});
+
+test("compareCodexVersion 按语义版本正确排序", () => {
+    assert.ok(compareCodexVersion("codex-cli 0.171.0-alpha.13.2", "codex-cli 0.164.0-alpha.11.1") > 0);
+    assert.ok(compareCodexVersion("codex-cli 0.164.0-alpha.11.1", "codex-cli 0.130.0-alpha.5") > 0);
+    assert.ok(compareCodexVersion("codex-cli 0.171.0", "codex-cli 0.171.0-alpha.13.2") > 0);
+    assert.equal(compareCodexVersion("codex-cli 0.171.0-alpha.13.2", "codex-cli 0.171.0-alpha.13.2"), 0);
+});

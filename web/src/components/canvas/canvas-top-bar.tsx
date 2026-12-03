@@ -11,9 +11,6 @@ import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { DOCS_URL } from "@/constant/env";
 
-/** 顶栏的 Codex 连接状态徽标暂时隐藏，需要恢复时把这里改回 true。 */
-const SHOW_AGENT_STATUS = false;
-
 export function CanvasTopBar({
     title,
     titleDraft,
@@ -151,7 +148,7 @@ export function CanvasTopBar({
                             </button>
                         )}
                     </div>
-                    {SHOW_AGENT_STATUS && <CompactAgentStatus status={compactAgentStatus} onClick={onToggleAgent} />}
+                    <CompactAgentStatus status={compactAgentStatus} onClick={onToggleAgent} />
                 </div>
 
                 <div className="pointer-events-auto flex items-center gap-1.5">
@@ -199,7 +196,7 @@ function CompactAgentStatus({ status, onClick }: { status: { connected: boolean;
     const label = status.connected ? t("canvas.agentConnected") : status.enabled ? t("canvas.agentConnecting", { activity: status.activity || t("canvas.connecting") }) : t("canvas.agentDisconnected");
     const dotColor = status.connected ? "#22c55e" : status.enabled ? "#f59e0b" : theme.node.muted;
     return (
-        <button type="button" className="flex h-8 items-center gap-1.5 text-xs transition hover:opacity-75" style={{ color: status.connected ? "#16a34a" : status.enabled ? "#d97706" : theme.node.muted }} onClick={onClick} title={t("canvas.openAgent")}>
+        <button type="button" className="flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2 text-xs transition hover:bg-black/5 hover:opacity-75 dark:hover:bg-white/10" style={{ color: status.connected ? "#16a34a" : status.enabled ? "#d97706" : theme.node.muted }} onClick={onClick} title={t("canvas.openAgent")}>
             <span className="size-2 rounded-full" style={{ background: dotColor }} />
             <span className="max-w-[140px] truncate">{label}</span>
         </button>
