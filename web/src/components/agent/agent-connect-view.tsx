@@ -6,6 +6,9 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 
+const AGENT_PLUGIN_MARKETPLACE_ADD_COMMAND = "codex plugin marketplace add zzcWantEverything/infinite-canvas";
+const AGENT_PLUGIN_ADD_COMMAND = "codex plugin add infinite-canvas@infinite-canvas-local";
+const AGENT_MCP_ADD_COMMAND = "codex mcp add infinite-canvas -- npx -y @basketikun/canvas-agent@latest mcp";
 const AGENT_PLUGIN_REMOVE_COMMAND = "codex plugin remove infinite-canvas";
 const AGENT_MCP_REMOVE_COMMAND = "codex mcp remove infinite-canvas";
 
@@ -32,15 +35,47 @@ export function AgentConnectView({
     onTokenChange: (value: string) => void;
     onToggleEnabled: () => void;
 }) {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const { message } = App.useApp();
-    const steps = [{ title: t("agent.connect.pluginTitle"), text: t("agent.connect.pluginText") }, { title: t("agent.connect.directTitle"), text: t("agent.connect.directText"), command: "npx -y @basketikun/canvas-agent@latest" }];
+    const isEn = (i18n.resolvedLanguage ?? i18n.language ?? "").toLowerCase().startsWith("en");
+    const pluginText = isEn
+        ? "Install the infinite-canvas plugin in the Codex app and launch the canvas through it. The plugin starts the local Agent and supplies the connection details automatically."
+        : "在 Codex app 安装 infinite-canvas 插件后，通过插件启动画布，插件会自动启动本地 Agent 并带上连接信息。";
+    const steps: Array<{ title: string; text: string; commands: Array<{ label?: string; command: string }> }> = [
+        {
+            title: t("agent.connect.pluginTitle"),
+            text: pluginText,
+            commands: [
+                { label: isEn ? "Add source" : "添加插件源", command: AGENT_PLUGIN_MARKETPLACE_ADD_COMMAND },
+                { label: isEn ? "Install plugin" : "安装插件", command: AGENT_PLUGIN_ADD_COMMAND },
+                { label: isEn ? "Add manual MCP" : "手动添加 MCP", command: AGENT_MCP_ADD_COMMAND },
+            ],
+        },
+        {
+            title: t("agent.connect.directTitle"),
+            text: t("agent.connect.directText"),
+            commands: [{ command: "npx -y @basketikun/canvas-agent@latest" }],
+        },
+    ];
     const statusText = connectError ? t("agent.status.failed") : connected ? activity : enabled ? t("agent.status.connecting") : t("agent.status.disconnected");
     const statusColor = connectError ? "#dc2626" : connected ? "#16a34a" : enabled ? "#d97706" : theme.node.muted;
     const copyCommand = (command: string) => {
         copyToClipboard(command);
         message.success(t("agent.connect.commandCopied"));
     };
+    const renderCommandRow = (command: string, label?: string) => (
+        <div key={command} className="flex items-center gap-2 rounded-md border bg-transparent px-2 py-1.5" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
+            {label ? (
+                <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>
+                    {label}
+                </span>
+            ) : null}
+            <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11px] leading-5">{command}</code>
+            <Tooltip title={t("agent.connect.copyCommand")}>
+                <Button size="small" type="text" className="!h-6 !w-6 !min-w-6" icon={<Copy className="size-3.5" />} onClick={() => copyCommand(command)} />
+            </Tooltip>
+        </div>
+    );
     const codexPluginReminder = (
         <div className="rounded-lg border px-3 py-2.5 text-xs leading-5" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
             <div className="font-medium" style={{ color: theme.node.text }}>
@@ -48,20 +83,8 @@ export function AgentConnectView({
             </div>
             <div className="mt-1">{t("agent.connect.pluginReminderText")}</div>
             <div className="mt-2 grid gap-1.5">
-                {[
-                    [t("agent.connect.removePlugin"), AGENT_PLUGIN_REMOVE_COMMAND],
-                    [t("agent.connect.removeMcp"), AGENT_MCP_REMOVE_COMMAND],
-                ].map(([label, command]) => (
-                    <div key={command} className="flex items-center gap-2 rounded-md border bg-transparent px-2 py-1.5" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
-                        <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>
-                            {label}
-                        </span>
-                        <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11px] leading-5">{command}</code>
-                        <Tooltip title={t("agent.connect.copyCommand")}>
-                            <Button size="small" type="text" className="!h-6 !w-6 !min-w-6" icon={<Copy className="size-3.5" />} onClick={() => copyCommand(command)} />
-                        </Tooltip>
-                    </div>
-                ))}
+                {renderCommandRow(AGENT_PLUGIN_REMOVE_COMMAND, t("agent.connect.removePlugin"))}
+                {renderCommandRow(AGENT_MCP_REMOVE_COMMAND, t("agent.connect.removeMcp"))}
             </div>
         </div>
     );
@@ -75,28 +98,22 @@ export function AgentConnectView({
                     </div>
                 </div>
                 <div className="space-y-2">
-                    {steps.map((step, index) => {
-                        const command = "command" in step ? step.command : "";
-                        return (
-                            <Fragment key={step.title}>
-                                <div className="rounded-lg px-3 py-2.5">
-                                    <div className="text-sm font-medium leading-5">{step.title}</div>
-                                    <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>
-                                        {step.text}
-                                    </div>
-                                    {command ? (
-                                        <div className="mt-2 flex items-center gap-2 rounded-md border bg-transparent px-2 py-1.5" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
-                                            <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11px] leading-5">{command}</code>
-                                            <Tooltip title={t("agent.connect.copyCommand")}>
-                                                <Button size="small" type="text" className="!h-6 !w-6 !min-w-6" icon={<Copy className="size-3.5" />} onClick={() => copyCommand(command)} />
-                                            </Tooltip>
-                                        </div>
-                                    ) : null}
+                    {steps.map((step, index) => (
+                        <Fragment key={step.title}>
+                            <div className="rounded-lg px-3 py-2.5">
+                                <div className="text-sm font-medium leading-5">{step.title}</div>
+                                <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>
+                                    {step.text}
                                 </div>
-                                {index === 0 ? codexPluginReminder : null}
-                            </Fragment>
-                        );
-                    })}
+                                {step.commands.length > 0 ? (
+                                    <div className="mt-2 grid gap-1.5">
+                                        {step.commands.map(({ label, command }) => renderCommandRow(command, label))}
+                                    </div>
+                                ) : null}
+                            </div>
+                            {index === 0 ? codexPluginReminder : null}
+                        </Fragment>
+                    ))}
                 </div>
                 <div className="rounded-lg border p-3" style={{ borderColor: theme.node.stroke }}>
                     <div className="flex flex-wrap items-start justify-between gap-3">

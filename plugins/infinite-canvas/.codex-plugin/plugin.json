@@ -6,8 +6,8 @@
     "name": "basketikun",
     "url": "https://canvas.best/"
   },
-  "homepage": "https://canvas.best/",
-  "repository": "https://github.com/basketikun/infinite-canvas",
+  "homepage": "https://huayou.cloud/",
+  "repository": "https://github.com/zzcWantEverything/infinite-canvas",
   "license": "MIT",
   "keywords": ["infinite-canvas", "canvas", "mcp", "agent"],
   "skills": "./skills/",
@@ -19,7 +19,7 @@
     "developerName": "basketikun",
     "category": "Productivity",
     "capabilities": ["Canvas", "MCP", "Creative Workflow"],
-    "websiteURL": "https://canvas.best/",
+    "websiteURL": "https://huayou.cloud/",
     "defaultPrompt": [
       "打开 Infinite Canvas",
       "读取当前画布并总结节点结构",
