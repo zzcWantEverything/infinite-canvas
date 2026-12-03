@@ -1,6 +1,7 @@
 import axios, { type InternalAxiosRequestConfig } from "axios";
 
 import i18n from "@/i18n";
+import { payloadTooLargeMessage, unsupportedMediaFormatMessage } from "@/lib/media-upload-limits";
 import { humanizeUpstreamError } from "@/lib/upstream-error";
 
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
@@ -51,6 +52,8 @@ export function readApiErrorMessage(value: unknown): string {
 /** HTTP 状态码兜底文案。 */
 export function readStatusError(status: number | undefined, fallback: string) {
     if (status === 401 || status === 403) return apiText("authenticationFailed");
+    if (status === 413) return payloadTooLargeMessage();
+    if (status === 415) return unsupportedMediaFormatMessage();
     if (status === 429) return apiText("rateLimited");
     if (status === 404) return apiText("notFound");
     if (status === 502) return apiText("badGateway");
@@ -65,6 +68,9 @@ export function toApiError(error: unknown, fallback = apiText("requestFailed")):
         if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") return new ApiError(apiText("requestTimeout"), "timeout");
         if (!error.response) return new ApiError(apiText("networkFailed"), "network");
         const status = error.response.status;
+        if ((status === 413 || status === 415) && typeof error.response.data === "string" && /<[a-z][\s\S]*>/i.test(error.response.data)) {
+            return new ApiError(readStatusError(status, fallback), "http", status);
+        }
         const apiMessage = humanizeUpstreamError(readApiErrorMessage(error.response.data));
         if (apiMessage) return new ApiError(apiMessage, status === 401 ? "auth" : "http", status);
         return new ApiError(readStatusError(status, "") || error.message || fallback, status === 401 ? "auth" : "http", status);

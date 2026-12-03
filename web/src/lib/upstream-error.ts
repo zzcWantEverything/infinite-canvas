@@ -7,6 +7,7 @@
 //
 // 顺序有意义：先识别「绝对不能露」的价格，再按内容/超时/繁忙归类，最后才看是否像上游内部文案。
 import i18n from "@/i18n";
+import { payloadTooLargeMessage, unsupportedMediaFormatMessage } from "./media-upload-limits";
 
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
@@ -26,6 +27,12 @@ const INSUFFICIENT_BALANCE_PATTERN = /(余额不足|额度不足|额度不够|�
 const CONTENT_BLOCKED_PATTERN = /(审核|安全策略|内容安全|违规|content\s*policy|safety\s*system|sensitive)/i;
 const TIMEOUT_PATTERN = /(超时|timeout|timed?\s*out|deadline|未能在截止)/i;
 const BUSY_PATTERN = /(限流|繁忙|过热|过载|负载|容量不足|并发|排队|rate\s*limit|overload|too\s*many\s*requests|系统繁忙)/i;
+const PAYLOAD_TOO_LARGE_PATTERN =
+    /\b413\b|file\s+too\s+large|payload[_\s-]*too[_\s-]*large|request\s+body\s+exceeds|multipart\s+file\s+exceeds|exceeds\s+the\s+\d+\s*mb\s+limit|exceeds\s+the\s+media\s+host\s+limit|超过\s*\d+(?:\.\d+)?\s*MB/i;
+const UNSUPPORTED_MEDIA_FORMAT_PATTERN =
+    /\b415\b|unsupported\s+media\s+type|file\s+content\s+does\s+not\s+match\s+declared\s+media\s+type/i;
+const LOCAL_MEDIA_VALIDATION_PATTERN =
+    /^(?:当前模型|参考视频|参考音频|参考图|参考素材|本次参考素材|视频文件|音频文件|图片文件|所选(?:视频|音频|图片)|未能获取当前模型|Current model|Selected (?:video|audio|image)|Reference (?:video|audio|image|media)|Total reference|Could not load model capabilities)/;
 /** 参数类拒绝：比例/分辨率/时长不在模型支持范围内。 */
 const PARAM_PATTERN =
     /(不支持|不被支持|参数.{0,8}(错误|无效|不合法|超范围)|invalid[_\s-]*(request|parameter|value|argument)|must\s+be\s+one\s+of|not\s+supported|unsupported|out\s+of\s+range|\b400\b)/i;
@@ -66,6 +73,14 @@ export function humanizeUpstreamError(message: string): string {
     if (CONTENT_BLOCKED_PATTERN.test(text)) return apiText("contentBlocked");
     if (TIMEOUT_PATTERN.test(text)) return apiText("generationTimeout");
     if (BUSY_PATTERN.test(text)) return apiText("lineBusy");
+    if (PAYLOAD_TOO_LARGE_PATTERN.test(text)) {
+        if (text.length <= RAW_UPSTREAM_LENGTH && !UPSTREAM_INTERNAL_PATTERN.test(text) && /超过.*MB/i.test(text)) return text;
+        return payloadTooLargeMessage();
+    }
+    if (UNSUPPORTED_MEDIA_FORMAT_PATTERN.test(text)) return unsupportedMediaFormatMessage();
+    if (LOCAL_MEDIA_VALIDATION_PATTERN.test(text) && text.length <= RAW_UPSTREAM_LENGTH && !UPSTREAM_INTERNAL_PATTERN.test(text)) {
+        return text;
+    }
     if (PARAM_PATTERN.test(text)) return apiText("upstreamParamInvalid");
     if (UPSTREAM_LINE_PATTERNS.some((pattern) => pattern.test(text))) return apiText("upstreamLineUnavailable");
     if (UPSTREAM_RETRY_PATTERNS.some((pattern) => pattern.test(text))) return apiText("pleaseRetryLater");

@@ -6,11 +6,18 @@ import { dataUrlToFile, readFileAsDataUrl } from "@/lib/image-utils";
 import { sha256Hex } from "@/lib/hash";
 import { maxImageReferenceIndex } from "@/lib/image-reference-prompt";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution } from "@/lib/media-size";
+import {
+    assertReferenceMediaCapability,
+    assertReferenceMediaSize,
+    assertVideoRequestTotalSize,
+    payloadTooLargeMessage,
+} from "@/lib/media-upload-limits";
+import { humanizeUpstreamError } from "@/lib/upstream-error";
 import { estimateVideoPrice, clampSecondsToModel, videoModelCapability, type VideoModelCapability } from "@/config/video-models";
 import { fetchModelCatalog } from "@/services/api/model-catalog";
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
-import { readAxiosError, readFailureMessage } from "./http";
+import { readApiErrorMessage, readAxiosError, readFailureMessage } from "./http";
 import { boolConfig, buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { runModelPlugin } from "./model-plugin";
@@ -151,6 +158,8 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
     const refs = await Promise.all(references.map((image) => imageToDataUrl(image)));
     const videos = await Promise.all((options?.videos || []).map((video) => referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)));
     const audios = await Promise.all((options?.audios || []).map((audio) => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
+    videos.forEach((file) => assertReferenceMediaSize(file, "video", file.name));
+    audios.forEach((file) => assertReferenceMediaSize(file, "audio", file.name));
     const result = videoPluginResult(
         await runModelPlugin({
             capability: "video",
@@ -210,15 +219,16 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
 }
 
 async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
-    const images = await Promise.all(references.map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
-    // 参考素材要全传：网关上的 miniKey 等视频渠道按 images[] / videos[] / audios[] 收多份，
-    // 提示词里的 @图1/@图2 就按上传顺序编号，漏传会让序号越界直接报错。
-    // 但 OpenAI 官方接口只认单个 input_reference，所以数量一律以目录声明的上限为准：
-    // 目录没声明（未接入网关的模型）就退回单图，保持原行为。
     const capability = videoModelCapability(model);
+    assertReferenceMediaCapability(capability, options?.videos?.length || 0, options?.audios?.length || 0);
     const maxImages = Math.max(1, capability?.maxImages || 1);
-    const maxVideos = capability?.maxVideos || 0;
-    const maxAudios = capability?.maxAudios || 0;
+    const images = await Promise.all(references.slice(0, maxImages).map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
+    const videos = await Promise.all((options?.videos || []).map((video) => referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)));
+    const audios = await Promise.all((options?.audios || []).map((audio) => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
+    images.forEach((file) => assertReferenceMediaSize(file, "image", file.name));
+    videos.forEach((file) => assertReferenceMediaSize(file, "video", file.name));
+    audios.forEach((file) => assertReferenceMediaSize(file, "audio", file.name));
+    assertVideoRequestTotalSize([...images, ...videos, ...audios]);
     const body = new FormData();
     body.append("model", modelOptionName(model));
     body.append("prompt", prompt);
@@ -227,15 +237,9 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     // size 是唯一能把用户选的横竖屏传给上游的字段（网关插件按它反推 ratio）：
     // 传空等于交给上游默认值，所以「auto」时不塞兜底尺寸，免得替用户做了横屏决定。
     if (normalizedSize) body.append("size", mapVideoSize(normalizedSize));
-    images.slice(0, maxImages).forEach((file, index) => body.append("input_reference", file, referenceFileName(file, index, "png")));
-    if (maxVideos > 0) {
-        const videos = await Promise.all((options?.videos || []).slice(0, maxVideos).map((video) => referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)));
-        videos.forEach((file, index) => body.append("videos", file, referenceFileName(file, index, "mp4")));
-    }
-    if (maxAudios > 0) {
-        const audios = await Promise.all((options?.audios || []).slice(0, maxAudios).map((audio) => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
-        audios.forEach((file, index) => body.append("audios", file, referenceFileName(file, index, "mp3")));
-    }
+    images.forEach((file, index) => body.append("input_reference", file, referenceFileName(file, index, "png")));
+    videos.forEach((file, index) => body.append("videos", file, referenceFileName(file, index, "mp4")));
+    audios.forEach((file, index) => body.append("audios", file, referenceFileName(file, index, "mp3")));
     try {
         const created = unwrapVideoResponse((await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config), signal: options?.signal })).data);
         if (!created.id) throw new Error(apiText("noVideoTaskId"));
@@ -250,8 +254,9 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
  * 上游按扩展名 + 内容双重校验，全部叫 ref.png 时非 png 素材会被判成「不是有效图片」。
  */
 function referenceFileName(file: File, index: number, fallbackExtension: string) {
-    const fromType = (file.type || "").split("/")[1] || "";
-    const extension = fromType.replace(/^x-/, "").replace("mpeg", "mp3") || fallbackExtension;
+    const rawType = ((file.type || "").split("/")[1] || "").split(";")[0].trim().toLowerCase();
+    const mappedType = rawType === "quicktime" ? "mov" : rawType === "x-m4a" ? "m4a" : rawType.replace(/^x-/, "").replace("mpeg", "mp3");
+    const extension = mappedType || fallbackExtension;
     return `ref${index + 1}.${extension}`;
 }
 
@@ -307,6 +312,8 @@ async function createGeminiVideoTask(config: AiConfig, model: string, prompt: st
     const images = await Promise.all(references.map((image) => imageToDataUrl(image)));
     const videos = await Promise.all((options?.videos || []).map((video) => referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)));
     const audios = await Promise.all((options?.audios || []).map((audio) => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
+    videos.forEach((file) => assertReferenceMediaSize(file, "video", file.name));
+    audios.forEach((file) => assertReferenceMediaSize(file, "audio", file.name));
     const mode = resolveVideoMode(config.videoMode, images.length);
     const instance: Record<string, unknown> = { prompt };
     if (mode === "frames") {
@@ -361,7 +368,7 @@ async function pollGeminiVideoTask(config: AiConfig, task: VideoGenerationTask, 
 async function createArkVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     const capability = videoModelCapability(model);
     if (!capability) throw new Error(apiText("videoModelRequired"));
-    if (!references.length && (options?.videos?.length || options?.audios?.length)) throw new Error(apiText("arkReferenceUnsupported"));
+    if (options?.videos?.length || options?.audios?.length) throw new Error(apiText("arkReferenceUnsupported"));
     if (references.length > capability.maxImages) throw new Error(apiText("arkReferenceImageLimit", { count: capability.maxImages }));
     // Ark 的 content 只接受公网 URL：本地 blob/data 图片先上传到图床，已是公网 URL 的直接用。
     const content: Array<Record<string, unknown>> = [{ type: "text", text: prompt }];
@@ -427,6 +434,15 @@ function qoraAssetsProxyUrl(config: Pick<AiConfig, "baseUrl">) {
     return `${base}/api/qora-assets`;
 }
 
+async function readQoraUploadError(res: Response, fallbackMessage: string): Promise<string> {
+    if (res.status === 413) return payloadTooLargeMessage();
+    const raw = await res.text().catch(() => "");
+    const parsed = readApiErrorMessage(raw);
+    if (parsed) return humanizeUpstreamError(parsed);
+    if (raw.trim() && !/<[a-z][\s\S]*>/i.test(raw)) return humanizeUpstreamError(raw.trim());
+    return fallbackMessage;
+}
+
 /** Upload one file to Qora's OSS and return the asset id. */
 async function qoraUploadAsset(config: AiConfig, blob: Blob, mimeType: string, signal?: AbortSignal): Promise<string> {
     // 1. Compute SHA-256 of the file.
@@ -439,7 +455,7 @@ async function qoraUploadAsset(config: AiConfig, blob: Blob, mimeType: string, s
         body: JSON.stringify({ action: "authorize", source, size: blob.size, type: mimeType }),
         signal,
     });
-    if (!authRes.ok) throw new Error(apiText("arkUploadFailed", { status: authRes.status }));
+    if (!authRes.ok) throw new Error(await readQoraUploadError(authRes, apiText("arkUploadFailed", { status: authRes.status })));
     const authData = (await authRes.json()) as QoraAuthorizeResp;
 
     if (authData.status === "ready") return authData.id;
@@ -466,7 +482,7 @@ async function qoraUploadAsset(config: AiConfig, blob: Blob, mimeType: string, s
         body: JSON.stringify({ action: "complete", id: authData.id }),
         signal,
     });
-    if (!completeRes.ok) throw new Error(apiText("arkUploadFailed", { status: completeRes.status }));
+    if (!completeRes.ok) throw new Error(await readQoraUploadError(completeRes, apiText("arkUploadFailed", { status: completeRes.status })));
     const completeData = (await completeRes.json()) as QoraCompleteResp;
     if (completeData.status !== "ready") throw new Error("Qora asset not ready after complete");
     return completeData.id;
@@ -501,15 +517,19 @@ async function qoraUploadImageRef(config: AiConfig, image: ReferenceImage, role:
 
 /** Upload a ReferenceVideo to Qora and return {id, role}. */
 async function qoraUploadVideoRef(config: AiConfig, video: ReferenceVideo, role: string, signal?: AbortSignal): Promise<{ id: string; role: string }> {
+    const errorKey = role === "reference_audio" ? "invalidReferenceAudio" : "invalidReferenceVideo";
     let blob: Blob | null = null;
     if (video.storageKey) blob = await getMediaBlob(video.storageKey);
     if (!blob) {
         const url = video.storageKey ? await resolveMediaUrl(video.storageKey, video.url || "") : video.url || "";
-        if (!url) throw new Error(apiText("invalidReferenceVideo"));
-        blob = await (await fetch(withLocalProxy(url), { signal })).blob();
+        if (!url) throw new Error(apiText(errorKey));
+        const resp = await fetch(withLocalProxy(url), { signal });
+        if (!resp.ok) throw new Error(apiText(errorKey));
+        blob = await resp.blob();
     }
-    if (!blob?.size) throw new Error(apiText("invalidReferenceVideo"));
-    const mimeType = blob.type || "video/mp4";
+    if (!blob?.size) throw new Error(apiText(errorKey));
+    assertReferenceMediaSize(blob, role === "reference_audio" ? "audio" : "video", video.name);
+    const mimeType = blob.type || (role === "reference_audio" ? "audio/mpeg" : "video/mp4");
     const id = await qoraUploadAsset(config, blob, mimeType, signal);
     return { id, role };
 }
@@ -543,6 +563,7 @@ function assertQoraReferenceDuration(videos: ReferenceVideo[], audios: Reference
 
 async function createQoraVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     const capability = videoModelCapability(model);
+    assertReferenceMediaCapability(capability, options?.videos?.length || 0, options?.audios?.length || 0);
     const rawModel = modelOptionName(model);
     const seconds = capability ? String(clampArkSeconds(capability, config.videoSeconds)) : normalizeVideoSeconds(config.videoSeconds);
     const resolution = capability ? normalizeResolutionTier(capability, config.vquality) : parseVideoResolution(config.vquality);
@@ -550,8 +571,8 @@ async function createQoraVideoTask(config: AiConfig, model: string, prompt: stri
 
     // Upload reference images and videos to Qora OSS and collect asset IDs.
     const refImages = references.slice(0, capability?.maxImages ?? 9);
-    const refVideos = (options?.videos || []).slice(0, capability?.maxVideos ?? 0);
-    const refAudios = (options?.audios || []).slice(0, capability?.maxAudios ?? 0);
+    const refVideos = options?.videos || [];
+    const refAudios = options?.audios || [];
     assertQoraReferenceDuration(refVideos, refAudios);
 
     let qoraRefs: { id: string; role: string }[] = [];
@@ -718,7 +739,9 @@ async function referenceMediaToFile(item: { name: string; type?: string; url?: s
         const url = item.storageKey ? await resolveMediaUrl(item.storageKey, item.url || "") : item.url || "";
         if (!url) throw new Error(apiText(errorKey));
         try {
-            blob = await (await fetch(url, { signal: options?.signal })).blob();
+            const response = await fetch(withLocalProxy(url), { signal: options?.signal });
+            if (!response.ok) throw new Error(apiText(errorKey));
+            blob = await response.blob();
         } catch (error) {
             if (error instanceof DOMException && error.name === "AbortError") throw error;
             throw new Error(apiText(errorKey));
