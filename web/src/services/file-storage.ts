@@ -8,15 +8,20 @@ export type UploadedFile = { url: string; storageKey: string; bytes: number; mim
 
 const store = localforage.createInstance({ name: "infinite-canvas", storeName: "media_files" });
 const videoPreviewStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_previews" });
+const taskVideoPreviewStore = localforage.createInstance({ name: "infinite-canvas", storeName: "task_video_previews" });
 const objectUrls = new Map<string, string>();
 const videoPreviewUrls = new Map<string, string>();
+const taskVideoPreviewUrls = new Map<string, string>();
 const videoPreviewInflight = new Map<string, Promise<string | null>>();
+const taskVideoPreviewInflight = new Map<string, Promise<string | null>>();
 
 const VIDEO_PREVIEW_VERSION = 1;
 const VIDEO_PREVIEW_MAX_EDGE = 480;
-const VIDEO_PREVIEW_TIMEOUT_MS = 10_000;
+const VIDEO_PREVIEW_TIMEOUT_MS = 15_000;
+const TASK_VIDEO_PREVIEW_MAX_ITEMS = 240;
 
 type StoredVideoPreview = { version: number; blob?: Blob };
+type StoredTaskVideoPreview = { version: number; blob: Blob; updatedAt: number };
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
     const blob = typeof input === "string" ? await (await fetch(withLocalProxy(input))).blob() : input;
@@ -152,6 +157,80 @@ export async function resolveVideoPreview(
     return { posterUrl: null, videoUrl: videoUrl.startsWith("blob:") ? videoUrl : null };
 }
 
+export async function getCachedTaskVideoPreview(taskId: string): Promise<string | null> {
+    if (!taskId) return null;
+    const cached = taskVideoPreviewUrls.get(taskId);
+    if (cached) return cached;
+    const stored = await taskVideoPreviewStore.getItem<StoredTaskVideoPreview>(taskId).catch(() => null);
+    if (stored?.version === VIDEO_PREVIEW_VERSION && stored.blob) {
+        const existing = taskVideoPreviewUrls.get(taskId);
+        if (existing) return existing;
+        const url = URL.createObjectURL(stored.blob);
+        taskVideoPreviewUrls.set(taskId, url);
+        return url;
+    }
+    return null;
+}
+
+async function pruneTaskVideoPreviews() {
+    const entries: Array<{ key: string; updatedAt: number }> = [];
+    await taskVideoPreviewStore
+        .iterate<StoredTaskVideoPreview, void>((value, key) => {
+            entries.push({ key, updatedAt: value?.updatedAt || 0 });
+        })
+        .catch(() => undefined);
+    if (entries.length <= TASK_VIDEO_PREVIEW_MAX_ITEMS) return;
+    entries.sort((a, b) => a.updatedAt - b.updatedAt);
+    const excess = entries.slice(0, entries.length - TASK_VIDEO_PREVIEW_MAX_ITEMS);
+    await Promise.all(
+        excess.map(async ({ key }) => {
+            const url = taskVideoPreviewUrls.get(key);
+            if (url) URL.revokeObjectURL(url);
+            taskVideoPreviewUrls.delete(key);
+            await taskVideoPreviewStore.removeItem(key).catch(() => undefined);
+        }),
+    );
+}
+
+export async function ensureTaskVideoPreview(
+    taskId: string,
+    resolveVideoUrl: () => Promise<string>,
+    signal?: AbortSignal,
+): Promise<string | null> {
+    if (!taskId) return null;
+    const cached = await getCachedTaskVideoPreview(taskId);
+    if (cached) return cached;
+    if (signal?.aborted) return null;
+
+    let task = taskVideoPreviewInflight.get(taskId);
+    if (!task) {
+        task = (async () => {
+            const rawUrl = await resolveVideoUrl();
+            if (!rawUrl || signal?.aborted) return null;
+            const blob = await captureVideoThumbnailBlob(withLocalProxy(rawUrl), VIDEO_PREVIEW_MAX_EDGE, signal);
+            if (!blob || signal?.aborted) return null;
+            const existing = taskVideoPreviewUrls.get(taskId);
+            if (existing) return existing;
+            const posterUrl = URL.createObjectURL(blob);
+            taskVideoPreviewUrls.set(taskId, posterUrl);
+            await taskVideoPreviewStore
+                .setItem<StoredTaskVideoPreview>(taskId, {
+                    version: VIDEO_PREVIEW_VERSION,
+                    blob,
+                    updatedAt: Date.now(),
+                })
+                .catch(() => undefined);
+            void pruneTaskVideoPreviews();
+            return posterUrl;
+        })().finally(() => {
+            taskVideoPreviewInflight.delete(taskId);
+        });
+        taskVideoPreviewInflight.set(taskId, task);
+    }
+
+    return task;
+}
+
 export async function deleteStoredMedia(keys: Iterable<string>) {
     await Promise.all(
         Array.from(new Set(keys)).map(async (key) => {
@@ -195,8 +274,8 @@ function collectAllStorageKeys(value: unknown, keys = new Set<string>()) {
     return keys;
 }
 
-async function captureVideoThumbnailBlob(url: string, maxEdge = VIDEO_PREVIEW_MAX_EDGE): Promise<Blob | null> {
-    if (typeof document === "undefined") return null;
+async function captureVideoThumbnailBlob(url: string, maxEdge = VIDEO_PREVIEW_MAX_EDGE, signal?: AbortSignal): Promise<Blob | null> {
+    if (typeof document === "undefined" || signal?.aborted) return null;
     const video = document.createElement("video");
     if (!url.startsWith("blob:") && !url.startsWith("data:")) {
         video.crossOrigin = "anonymous";
@@ -206,10 +285,17 @@ async function captureVideoThumbnailBlob(url: string, maxEdge = VIDEO_PREVIEW_MA
     video.preload = "metadata";
 
     let timeoutId = 0;
+    let onAbort: (() => void) | null = null;
     try {
         const timeoutPromise = new Promise<never>((_resolve, reject) => {
             timeoutId = window.setTimeout(() => reject(new Error("Video preview timeout")), VIDEO_PREVIEW_TIMEOUT_MS);
         });
+        const abortPromise = signal
+            ? new Promise<never>((_resolve, reject) => {
+                  onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+                  signal.addEventListener("abort", onAbort, { once: true });
+              })
+            : null;
 
         await Promise.race([
             (async () => {
@@ -220,16 +306,18 @@ async function captureVideoThumbnailBlob(url: string, maxEdge = VIDEO_PREVIEW_MA
 
                 if (Number.isFinite(video.duration) && video.duration > 0.15) {
                     const seeked = waitForVideoEvent(video, "seeked");
-                    video.currentTime = Math.min(0.1, video.duration * 0.1);
+                    video.currentTime = Math.min(0.25, video.duration * 0.1);
                     await seeked;
-                } else if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+                }
+                if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
                     await waitForVideoEvent(video, "loadeddata");
                 }
             })(),
             timeoutPromise,
+            ...(abortPromise ? [abortPromise] : []),
         ]);
 
-        if (!video.videoWidth || !video.videoHeight) return null;
+        if (signal?.aborted || !video.videoWidth || !video.videoHeight) return null;
         const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
         const width = Math.max(1, Math.round(video.videoWidth * scale));
         const height = Math.max(1, Math.round(video.videoHeight * scale));
@@ -246,6 +334,7 @@ async function captureVideoThumbnailBlob(url: string, maxEdge = VIDEO_PREVIEW_MA
         return null;
     } finally {
         if (timeoutId) window.clearTimeout(timeoutId);
+        if (signal && onAbort) signal.removeEventListener("abort", onAbort);
         video.removeAttribute("src");
         video.load();
     }

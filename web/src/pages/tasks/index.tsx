@@ -42,7 +42,11 @@ import {
     modelCatalogVersion,
     subscribeModelCatalog,
 } from "@/services/api/model-catalog";
-import { uploadMediaFile } from "@/services/file-storage";
+import {
+    ensureTaskVideoPreview,
+    getCachedTaskVideoPreview,
+    uploadMediaFile,
+} from "@/services/file-storage";
 import { uploadImage } from "@/services/image-storage";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useConfigStore } from "@/stores/use-config-store";
@@ -50,6 +54,7 @@ import { useUserStore } from "@/stores/use-user-store";
 
 const POLL_INTERVAL_MS = 8000;
 const THUMB_CONCURRENCY = 4;
+const VIDEO_THUMB_CONCURRENCY = 2;
 
 function isTaskDownloadable(task: UserTaskItem): boolean {
     return task.status === "SUCCESS" && !task.result_discarded;
@@ -120,6 +125,19 @@ export default function TasksPage() {
 
     const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
     const thumbAttemptedRef = useRef<Set<string>>(new Set());
+
+    const [videoThumbUrls, setVideoThumbUrls] = useState<Record<string, string>>({});
+    const [videoThumbLoadingIds, setVideoThumbLoadingIds] = useState<Set<string>>(() => new Set());
+    const videoThumbUrlsRef = useRef(videoThumbUrls);
+    videoThumbUrlsRef.current = videoThumbUrls;
+    const videoThumbAttemptedRef = useRef<Set<string>>(new Set());
+    const videoThumbQueueRef = useRef<UserTaskItem[]>([]);
+    const videoThumbActiveCountRef = useRef(0);
+    const videoPageAbortRef = useRef<AbortController | null>(null);
+    const videoRowNodesRef = useRef<Map<string, HTMLElement>>(new Map());
+    const videoTasksByIdRef = useRef<Map<string, UserTaskItem>>(new Map());
+    const videoObserverRef = useRef<IntersectionObserver | null>(null);
+    const pumpVideoThumbQueueRef = useRef<(baseUrlNow: string) => void>(() => undefined);
 
     // Debounce keyword input
     useEffect(() => {
@@ -238,6 +256,187 @@ export default function TasksPage() {
             controller.abort();
         };
     }, [baseUrl, hasToken, items]);
+
+    const pumpVideoThumbQueue = useCallback((baseUrlNow: string) => {
+        const signal = videoPageAbortRef.current?.signal;
+        if (!signal || signal.aborted) return;
+
+        while (videoThumbActiveCountRef.current < VIDEO_THUMB_CONCURRENCY && videoThumbQueueRef.current.length > 0 && !signal.aborted) {
+            const task = videoThumbQueueRef.current.shift();
+            if (!task || videoThumbUrlsRef.current[task.task_id]) continue;
+
+            videoThumbActiveCountRef.current += 1;
+            setVideoThumbLoadingIds((prev) => {
+                if (prev.has(task.task_id)) return prev;
+                const next = new Set(prev);
+                next.add(task.task_id);
+                return next;
+            });
+
+            void (async () => {
+                try {
+                    const posterUrl = await ensureTaskVideoPreview(
+                        task.task_id,
+                        async () => {
+                            if (task.media_url) return task.media_url;
+                            const tokenNow = useUserStore.getState().session?.token || "";
+                            if (!tokenNow) return "";
+                            const media = await resolveTaskPrimaryMedia(baseUrlNow, tokenNow, task, signal);
+                            return media.url;
+                        },
+                        signal,
+                    );
+                    if (signal.aborted) {
+                        videoThumbAttemptedRef.current.delete(task.task_id);
+                        return;
+                    }
+                    if (posterUrl) {
+                        setVideoThumbUrls((prev) => {
+                            if (prev[task.task_id] === posterUrl) return prev;
+                            const next = { ...prev, [task.task_id]: posterUrl };
+                            videoThumbUrlsRef.current = next;
+                            return next;
+                        });
+                    }
+                } catch {
+                    if (signal.aborted) {
+                        videoThumbAttemptedRef.current.delete(task.task_id);
+                    }
+                } finally {
+                    videoThumbActiveCountRef.current = Math.max(0, videoThumbActiveCountRef.current - 1);
+                    setVideoThumbLoadingIds((prev) => {
+                        if (!prev.has(task.task_id)) return prev;
+                        const next = new Set(prev);
+                        next.delete(task.task_id);
+                        return next;
+                    });
+                    if (!signal.aborted) {
+                        pumpVideoThumbQueueRef.current(baseUrlNow);
+                    }
+                }
+            })();
+        }
+    }, []);
+    pumpVideoThumbQueueRef.current = pumpVideoThumbQueue;
+
+    const enqueueVideoThumb = useCallback(
+        (task: UserTaskItem, baseUrlNow: string) => {
+            if (!isTaskDownloadable(task) || taskMediaKind(task.action) !== "video") return;
+            if (videoThumbUrlsRef.current[task.task_id] || videoThumbAttemptedRef.current.has(task.task_id)) return;
+            videoThumbAttemptedRef.current.add(task.task_id);
+            if (task.media_url) {
+                const firstNonCachedIdx = videoThumbQueueRef.current.findIndex((queued) => !queued.media_url);
+                if (firstNonCachedIdx >= 0) {
+                    videoThumbQueueRef.current.splice(firstNonCachedIdx, 0, task);
+                } else {
+                    videoThumbQueueRef.current.push(task);
+                }
+            } else {
+                videoThumbQueueRef.current.push(task);
+            }
+            pumpVideoThumbQueue(baseUrlNow);
+        },
+        [pumpVideoThumbQueue],
+    );
+
+    const registerVideoThumbNode = useCallback((taskId: string, node: HTMLElement | null) => {
+        const prevNode = videoRowNodesRef.current.get(taskId);
+        if (prevNode === node) return;
+        if (prevNode) {
+            videoObserverRef.current?.unobserve(prevNode);
+            videoRowNodesRef.current.delete(taskId);
+        }
+        if (node) {
+            node.dataset.taskThumbId = taskId;
+            videoRowNodesRef.current.set(taskId, node);
+            videoObserverRef.current?.observe(node);
+        }
+    }, []);
+
+    // Viewport-lazy, bounded-concurrency video first-frame thumbnails (cached locally in IndexedDB)
+    useEffect(() => {
+        videoPageAbortRef.current?.abort();
+        for (const queued of videoThumbQueueRef.current) {
+            videoThumbAttemptedRef.current.delete(queued.task_id);
+        }
+        videoThumbQueueRef.current = [];
+
+        const liveToken = useUserStore.getState().session?.token || "";
+        const downloadableVideos = items.filter((task) => isTaskDownloadable(task) && taskMediaKind(task.action) === "video");
+        videoTasksByIdRef.current.clear();
+        for (const task of downloadableVideos) {
+            videoTasksByIdRef.current.set(task.task_id, task);
+        }
+
+        if (!hasToken || !liveToken || !downloadableVideos.length) {
+            videoObserverRef.current?.disconnect();
+            videoObserverRef.current = null;
+            return;
+        }
+
+        const controller = new AbortController();
+        videoPageAbortRef.current = controller;
+
+        void (async () => {
+            // Hydrate all IndexedDB-cached video posters on this page immediately with 0 network
+            const hydrated: Record<string, string> = {};
+            await Promise.all(
+                downloadableVideos.map(async (task) => {
+                    if (videoThumbUrlsRef.current[task.task_id]) return;
+                    const cachedUrl = await getCachedTaskVideoPreview(task.task_id);
+                    if (cachedUrl) hydrated[task.task_id] = cachedUrl;
+                }),
+            );
+            if (controller.signal.aborted) return;
+            if (Object.keys(hydrated).length > 0) {
+                setVideoThumbUrls((prev) => {
+                    const next = { ...prev, ...hydrated };
+                    videoThumbUrlsRef.current = next;
+                    return next;
+                });
+            }
+
+            if (typeof IntersectionObserver === "undefined") {
+                for (const task of downloadableVideos.slice(0, 6)) {
+                    enqueueVideoThumb(task, baseUrl);
+                }
+                return;
+            }
+
+            const observer = new IntersectionObserver(
+                (entries) => {
+                    if (controller.signal.aborted) return;
+                    for (const entry of entries) {
+                        if (!entry.isIntersecting) continue;
+                        const target = entry.target as HTMLElement;
+                        const taskId = target.dataset.taskThumbId;
+                        if (!taskId) continue;
+                        const task = videoTasksByIdRef.current.get(taskId);
+                        if (task) enqueueVideoThumb(task, baseUrl);
+                        observer.unobserve(target);
+                    }
+                },
+                { rootMargin: "240px 0px", threshold: 0.01 },
+            );
+            videoObserverRef.current = observer;
+
+            for (const [taskId, node] of videoRowNodesRef.current.entries()) {
+                if (videoTasksByIdRef.current.has(taskId) && !videoThumbUrlsRef.current[taskId]) {
+                    observer.observe(node);
+                }
+            }
+        })();
+
+        return () => {
+            controller.abort();
+            videoObserverRef.current?.disconnect();
+            videoObserverRef.current = null;
+            for (const queued of videoThumbQueueRef.current) {
+                videoThumbAttemptedRef.current.delete(queued.task_id);
+            }
+            videoThumbQueueRef.current = [];
+        };
+    }, [baseUrl, enqueueVideoThumb, hasToken, items]);
 
     const modelOptions = useMemo(() => {
         const map = new Map<string, string>();
@@ -576,7 +775,7 @@ export default function TasksPage() {
                 {/* 任务列表表格 */}
                 <div className="mt-3 overflow-hidden rounded-2xl border border-stone-200/80 bg-background shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:border-stone-800">
                     <div className="overflow-x-auto">
-                        <table className="w-full min-w-[960px] border-collapse text-left text-sm">
+                        <table className="w-full min-w-[1000px] border-collapse text-left text-sm">
                             <thead>
                                 <tr className="border-b border-stone-200/80 bg-stone-100/70 text-xs font-medium text-stone-500 dark:border-stone-800 dark:bg-stone-900/60 dark:text-stone-400">
                                     <th className="w-11 py-3 pl-4 pr-2" />
@@ -610,7 +809,12 @@ export default function TasksPage() {
                                         const kind = taskMediaKind(task.action);
                                         const modelRaw = taskModelName(task);
                                         const modelName = displayModelName(modelRaw);
-                                        const thumb = task.media_url || thumbUrls[task.task_id] || "";
+                                        const thumb =
+                                            kind === "video"
+                                                ? videoThumbUrls[task.task_id] || ""
+                                                : kind === "image"
+                                                  ? task.media_url || thumbUrls[task.task_id] || ""
+                                                  : "";
                                         const failText = formatTaskFailureReason(task.fail_reason);
                                         const promptPreview = (task.properties?.input || "").trim();
 
@@ -630,16 +834,22 @@ export default function TasksPage() {
                                                         onChange={() => toggleSelectTask(task.task_id)}
                                                     />
                                                 </td>
-                                                <td className="px-3 py-3.5 align-middle">
-                                                    <div className="flex items-center gap-3">
+                                                <td className="px-3 py-3 align-middle">
+                                                    <div className="flex items-center gap-3.5">
                                                         <TaskThumbnail
                                                             kind={kind}
                                                             status={task.status}
                                                             thumbUrl={thumb}
+                                                            loadingThumb={kind === "video" && downloadable && videoThumbLoadingIds.has(task.task_id)}
                                                             canPreview={downloadable}
+                                                            containerRef={
+                                                                kind === "video" && downloadable
+                                                                    ? (node) => registerVideoThumbNode(task.task_id, node)
+                                                                    : undefined
+                                                            }
                                                             onClick={() => downloadable && void openPreviewModal(task)}
                                                         />
-                                                        <div className="min-w-0 max-w-[320px]">
+                                                        <div className="min-w-0 max-w-[300px]">
                                                             <div className="truncate text-sm font-medium text-stone-900 dark:text-stone-100">
                                                                 {taskActionLabel(task.action)}
                                                             </div>
@@ -827,40 +1037,66 @@ function TaskThumbnail({
     kind,
     status,
     thumbUrl,
+    loadingThumb = false,
     canPreview,
+    containerRef,
     onClick,
 }: {
     kind: TaskMediaType;
     status: string;
     thumbUrl: string;
+    loadingThumb?: boolean;
     canPreview: boolean;
+    containerRef?: (node: HTMLButtonElement | null) => void;
     onClick: () => void;
 }) {
     if (status === "FAILURE") {
         return (
-            <div className="grid h-[54px] w-[88px] shrink-0 place-items-center rounded-xl border border-red-200/70 bg-red-50/70 text-red-400 dark:border-red-900/40 dark:bg-red-950/20">
-                <AlertCircle className="size-4" />
+            <div className="grid h-[80px] w-[142px] shrink-0 place-items-center rounded-xl border border-red-200/70 bg-red-50/70 text-red-400 dark:border-red-900/40 dark:bg-red-950/20">
+                <AlertCircle className="size-5" />
             </div>
         );
     }
     if (isTaskProcessingStatus(status)) {
         return (
-            <div className="grid h-[54px] w-[88px] shrink-0 place-items-center rounded-xl border border-stone-200/80 bg-stone-100/80 text-stone-400 dark:border-stone-800 dark:bg-stone-900">
-                <Loader2 className="size-4 animate-spin" />
+            <div className="grid h-[80px] w-[142px] shrink-0 place-items-center rounded-xl border border-stone-200/80 bg-stone-100/80 text-stone-400 dark:border-stone-800 dark:bg-stone-900">
+                <Loader2 className="size-5 animate-spin" />
             </div>
         );
     }
     if (kind === "video") {
         return (
             <button
+                ref={containerRef}
                 type="button"
                 disabled={!canPreview}
                 onClick={onClick}
-                className="group relative flex h-[54px] w-[88px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-xl border border-stone-200/80 bg-stone-900 text-white transition hover:opacity-90 disabled:cursor-default dark:border-stone-700"
+                className="group relative flex h-[80px] w-[142px] shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-xl border border-stone-200/80 bg-stone-900 text-white transition hover:opacity-95 disabled:cursor-default dark:border-stone-700"
             >
-                <span className="grid size-7 place-items-center rounded-full bg-white/20 backdrop-blur-sm transition group-hover:scale-105">
-                    <Play className="size-3.5 fill-white pl-0.5" />
-                </span>
+                {thumbUrl ? (
+                    <>
+                        <img
+                            src={thumbUrl}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            className="size-full object-cover object-[50%_30%] transition duration-300 group-hover:scale-[1.03]"
+                        />
+                        <span className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/35 via-black/10 to-transparent" />
+                        <span className="relative z-10 grid size-8 place-items-center rounded-full bg-black/50 text-white ring-1 ring-white/30 backdrop-blur-[2px] transition group-hover:scale-110 group-hover:bg-black/65">
+                            <Play className="size-3.5 fill-white pl-0.5" />
+                        </span>
+                    </>
+                ) : (
+                    <>
+                        {loadingThumb ? (
+                            <span className="pointer-events-none absolute inset-0 animate-pulse bg-white/5" />
+                        ) : null}
+                        <span className="relative z-10 grid size-8 place-items-center rounded-full bg-white/20 backdrop-blur-sm transition group-hover:scale-105">
+                            <Play className="size-3.5 fill-white pl-0.5" />
+                        </span>
+                    </>
+                )}
             </button>
         );
     }
@@ -870,9 +1106,9 @@ function TaskThumbnail({
                 type="button"
                 disabled={!canPreview}
                 onClick={onClick}
-                className="grid h-[54px] w-[88px] shrink-0 cursor-pointer place-items-center rounded-xl border border-stone-200/80 bg-stone-100 text-stone-600 transition hover:bg-stone-200/70 disabled:cursor-default dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300"
+                className="grid h-[80px] w-[142px] shrink-0 cursor-pointer place-items-center rounded-xl border border-stone-200/80 bg-stone-100 text-stone-600 transition hover:bg-stone-200/70 disabled:cursor-default dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300"
             >
-                <Music2 className="size-4" />
+                <Music2 className="size-5" />
             </button>
         );
     }
@@ -881,12 +1117,12 @@ function TaskThumbnail({
             type="button"
             disabled={!canPreview}
             onClick={onClick}
-            className="grid h-[54px] w-[88px] shrink-0 cursor-pointer place-items-center overflow-hidden rounded-xl border border-stone-200/80 bg-stone-100 text-stone-400 transition hover:opacity-90 disabled:cursor-default dark:border-stone-800 dark:bg-stone-900"
+            className="grid h-[80px] w-[142px] shrink-0 cursor-pointer place-items-center overflow-hidden rounded-xl border border-stone-200/80 bg-stone-100 text-stone-400 transition hover:opacity-90 disabled:cursor-default dark:border-stone-800 dark:bg-stone-900"
         >
             {thumbUrl ? (
-                <img src={thumbUrl} alt="" loading="lazy" decoding="async" className="size-full object-cover" />
+                <img src={thumbUrl} alt="" loading="lazy" decoding="async" className="size-full object-cover object-[50%_30%]" />
             ) : (
-                <ImageIcon className="size-4 opacity-60" />
+                <ImageIcon className="size-5 opacity-60" />
             )}
         </button>
     );
