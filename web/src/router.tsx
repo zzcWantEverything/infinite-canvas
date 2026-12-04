@@ -16,7 +16,7 @@ import ImagePage from "@/pages/image";
 import NotFound from "@/pages/not-found";
 import NovelPage from "@/pages/novel";
 import ProfilePage from "@/pages/profile";
-import PromptsPage from "@/pages/prompts";
+import TasksPage from "@/pages/tasks";
 import VideoPage from "@/pages/video";
 
 export const router = createBrowserRouter([
@@ -42,9 +42,10 @@ export const router = createBrowserRouter([
             { path: "/video", element: <VideoPage /> },
             { path: "/copy", element: <CopyVideoPage /> },
             { path: "/assets", element: <AssetsPage /> },
-            { path: "/prompts", element: <PromptsPage /> },
+            { path: "/prompts", element: <Navigate to="/" replace /> },
             { path: "/canvas", element: <CanvasPage /> },
             { path: "/canvas/:id", element: <CanvasProjectPage /> },
+            { path: "/tasks", element: <TasksPage /> },
             { path: "/novel", element: <NovelPage /> },
             { path: "/config", element: <Navigate to="/" replace /> },
             { path: "/profile", element: <ProfilePage /> },

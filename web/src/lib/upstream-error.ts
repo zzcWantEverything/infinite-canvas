@@ -26,7 +26,7 @@ const INSUFFICIENT_BALANCE_PATTERN = /(余额不足|额度不足|额度不够|�
 
 const CONTENT_BLOCKED_PATTERN = /(审核|安全策略|内容安全|违规|content\s*policy|safety\s*system|sensitive)/i;
 const TIMEOUT_PATTERN = /(超时|timeout|timed?\s*out|deadline|未能在截止)/i;
-const BUSY_PATTERN = /(限流|繁忙|过热|过载|负载|容量不足|并发|排队|rate\s*limit|overload|too\s*many\s*requests|系统繁忙)/i;
+const BUSY_PATTERN = /(限流|繁忙|过热|过载|负载|容量不足|并发|排队|rate\s*limit|overload|too\s*many\s*requests|already\s+in\s+progress|\bvideo_busy\b|系统繁忙)/i;
 const PAYLOAD_TOO_LARGE_PATTERN =
     /\b413\b|file\s+too\s+large|payload[_\s-]*too[_\s-]*large|request\s+body\s+exceeds|multipart\s+file\s+exceeds|exceeds\s+the\s+\d+\s*mb\s+limit|exceeds\s+the\s+media\s+host\s+limit|超过\s*\d+(?:\.\d+)?\s*MB/i;
 const UNSUPPORTED_MEDIA_FORMAT_PATTERN =
@@ -52,15 +52,38 @@ const UPSTREAM_IMAGE_REFERENCE_PATTERNS = [/提示词引用了[\s\S]{0,80}参考
 /** 超过这个长度基本是上游把接口文档贴过来了，不是给用户看的。 */
 const RAW_UPSTREAM_LENGTH = 160;
 
+/** 剥离上游插件拼在最前面的全大写英文错误码前缀（如 VIDEO_OUTPUT_COPYRIGHT: ）。 */
+const LEADING_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{2,64}\s*[:：]\s*(.+)$/;
+const CJK_PATTERN = /[\u4e00-\u9fff]/;
+const RAW_STRUCT_OR_URL_PATTERN = /https?:\/\/|[{}[\]]/;
+
+function stripLeadingErrorCode(text: string): string {
+    const match = text.match(LEADING_ERROR_CODE_PATTERN);
+    const body = match?.[1]?.trim();
+    return body || text;
+}
+
+function isCleanUserFacingChineseMessage(text: string): boolean {
+    return (
+        text.length > 0 &&
+        text.length <= RAW_UPSTREAM_LENGTH &&
+        CJK_PATTERN.test(text) &&
+        !UPSTREAM_PRICE_PATTERN.test(text) &&
+        !UPSTREAM_INTERNAL_PATTERN.test(text) &&
+        !HTML_DOC_PATTERN.test(text) &&
+        !RAW_STRUCT_OR_URL_PATTERN.test(text)
+    );
+}
+
 /**
  * 把任意错误文案收敛成一句可直接展示的提示。
  *
  * 规则：
  *  1. HTML 错误页 → 请稍后重试
  *  2. 含价格/积分/倍率 → 线路不可用（价格绝不出现在前端）
- *  3. 审核 / 超时 / 繁忙 → 对应的固定说法
+ *  3. 审核 / 超时 / 繁忙 → 干净中文原因原样保留，其余收敛成固定说法
  *  4. 含上游内部标记或过长 → 线路不可用 / 请稍后重试
- *  5. 其余（我们自己后端写的短文案，如「额度不足」「提示词不能为空」）原样透出
+ *  5. 其余（我们自己后端或插件写的短文案，如「额度不足」「提示词不能为空」）去掉英文错误码前缀后透出
  */
 export function humanizeUpstreamError(message: string): string {
     const text = (message || "").trim();
@@ -70,7 +93,14 @@ export function humanizeUpstreamError(message: string): string {
     // 价格必须先判：它可能同时命中「繁忙」之类的词，但一旦露价就没法收回。
     if (INSUFFICIENT_BALANCE_PATTERN.test(text)) return apiText("insufficientBalance");
     if (UPSTREAM_PRICE_PATTERN.test(text)) return apiText("upstreamLineUnavailable");
-    if (CONTENT_BLOCKED_PATTERN.test(text)) return apiText("contentBlocked");
+    const cleaned = stripLeadingErrorCode(text);
+    const preferChinese = !i18n.language || i18n.language.toLowerCase().startsWith("zh");
+    if (CONTENT_BLOCKED_PATTERN.test(text)) {
+        if (preferChinese && isCleanUserFacingChineseMessage(cleaned) && !UPSTREAM_INTERNAL_PATTERN.test(text)) {
+            return cleaned;
+        }
+        return apiText("contentBlocked");
+    }
     if (TIMEOUT_PATTERN.test(text)) return apiText("generationTimeout");
     if (BUSY_PATTERN.test(text)) return apiText("lineBusy");
     if (PAYLOAD_TOO_LARGE_PATTERN.test(text)) {
@@ -84,6 +114,6 @@ export function humanizeUpstreamError(message: string): string {
     if (PARAM_PATTERN.test(text)) return apiText("upstreamParamInvalid");
     if (UPSTREAM_LINE_PATTERNS.some((pattern) => pattern.test(text))) return apiText("upstreamLineUnavailable");
     if (UPSTREAM_RETRY_PATTERNS.some((pattern) => pattern.test(text))) return apiText("pleaseRetryLater");
-    if (UPSTREAM_INTERNAL_PATTERN.test(text) || text.length > RAW_UPSTREAM_LENGTH) return apiText("upstreamLineUnavailable");
-    return text;
+    if (UPSTREAM_INTERNAL_PATTERN.test(text) || cleaned.length > RAW_UPSTREAM_LENGTH) return apiText("upstreamLineUnavailable");
+    return cleaned;
 }

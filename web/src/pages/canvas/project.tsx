@@ -10,7 +10,8 @@ import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audi
 import { createVideoGenerationTask, isVideoMediaPending, isVideoTaskFailed, pollVideoGenerationTask, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { defaultConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { ensureImagePreview, imageToDataUrl, uploadImage } from "@/services/image-storage";
-import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { fetchMediaBlob, extensionFromMimeOrUrl } from "@/services/api/tasks";
 import { deleteProjectsFromCloud, ensureProjectLoadedFromCloud, pushProjectKeepalive, pushProjectToCloud, repairProjectMediaKeysByLocalId } from "@/services/canvas-cloud-sync";
 import { useCanvasSyncStore } from "@/stores/canvas/use-canvas-sync-store";
 import { nanoid } from "nanoid";
@@ -43,6 +44,7 @@ import { CanvasNode } from "@/components/canvas/canvas-node";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import { BatchDownloadModal, type BatchDownloadItem } from "@/components/batch-download-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { useAgentStore } from "@/stores/use-agent-store";
@@ -75,7 +77,7 @@ import {
     sourceNodeReferenceImages,
 } from "@/lib/canvas/canvas-generation-helpers";
 import { getNodeDefinition, isBuiltinNodeType as isBuiltinType, useNodeRegistryVersion } from "@/lib/canvas/node-registry";
-import { isContentSafetyBlock } from "@/lib/content-safety";
+import { formatContentSafetyToast, isContentSafetyBlock } from "@/lib/content-safety";
 import { registerBuiltinNodes } from "@/components/canvas/nodes/builtin-nodes";
 import { CanvasPluginManagerModal } from "@/components/canvas/canvas-plugin-manager-modal";
 import { CanvasRefreshShell } from "@/components/canvas/canvas-refresh-shell";
@@ -232,8 +234,8 @@ function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: C
  * 生成失败的统一提示。审核拦截不是系统故障：重试改变不了结果，所以用轻提示
  * 告诉用户改提示词或换素材，而不是甩一条红色报错让他再点一次。
  */
-function notifyGenerationFailure(notice: { error: (content: string) => void; warning: (content: string) => void }, errorDetails: string, blockedText: string) {
-    if (isContentSafetyBlock(errorDetails)) notice.warning(blockedText);
+function notifyGenerationFailure(notice: { error: (content: string) => void; warning: (content: string) => void }, errorDetails: string, blockedText: string, genericBlockedText?: string) {
+    if (isContentSafetyBlock(errorDetails)) notice.warning(formatContentSafetyToast(errorDetails, blockedText, genericBlockedText));
     else notice.error(errorDetails);
 }
 
@@ -342,6 +344,7 @@ function InfiniteCanvasPage() {
     const [showImageInfo, setShowImageInfo] = useState(false);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+    const [batchDownloadItems, setBatchDownloadItems] = useState<BatchDownloadItem[] | null>(null);
     const [projectLoaded, setProjectLoaded] = useState(false);
     const syncStatus = useCanvasSyncStore((state) => state.status);
     const syncError = useCanvasSyncStore((state) => state.error);
@@ -476,7 +479,7 @@ function InfiniteCanvasPage() {
                 const keepPolling = !mediaPending && !isVideoTaskFailed(error) && Boolean(liveTaskId);
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
                 // 兜底轮询（silent）失败时不弹 toast，避免每 10 秒弹一次；用户主动触发才提示。
-                if (!mediaPending && !keepPolling && !silent) notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"));
+                if (!mediaPending && !keepPolling && !silent) notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"), t("apiErrors.contentBlocked"));
                 setNodes((prev) =>
                     prev.map((item) =>
                         item.id === node.id
@@ -544,7 +547,7 @@ function InfiniteCanvasPage() {
                 }
                 if (state.status === "failed") {
                     const errorDetails = state.error || t("canvas.projectPage.generationFailed");
-                    notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"));
+                    notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"), t("apiErrors.contentBlocked"));
                     setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, videoTaskId: undefined } } : item)));
                     return;
                 }
@@ -1219,6 +1222,47 @@ function InfiniteCanvasPage() {
     const previewContent = previewImageId ? previewNode?.metadata?.images?.find((image) => image.id === previewImageId)?.content : previewNode?.metadata?.content;
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
     const selectedNodes = useMemo(() => nodes.filter((node) => selectedNodeIds.has(node.id)), [nodes, selectedNodeIds]);
+    const selectedDownloadableVideos = useMemo(() => {
+        const candidates = selectedNodes.filter(
+            (node) => node.type === CanvasNodeType.Video && Boolean(node.metadata?.content || node.metadata?.storageKey),
+        );
+        return [...candidates].sort((a, b) => {
+            if (Math.abs(a.position.y - b.position.y) > 100) return a.position.y - b.position.y;
+            return a.position.x - b.position.x;
+        });
+    }, [selectedNodes]);
+    const openBatchDownloadVideos = useCallback(() => {
+        if (!selectedDownloadableVideos.length) return;
+        const items: BatchDownloadItem[] = selectedDownloadableVideos.map((node, index) => {
+            const storageKey = node.metadata?.storageKey || "";
+            const fallbackContent = node.metadata?.content || "";
+            const rawTitle = (node.title || node.metadata?.prompt?.slice(0, 16) || `video-${index + 1}`)
+                .replace(/[\\/:*?"<>|]/g, "_")
+                .trim();
+            const baseName = `${String(index + 1).padStart(2, "0")}-${rawTitle || "video"}`;
+            const initialExt = extensionFromMimeOrUrl(node.metadata?.mimeType || "video/mp4", fallbackContent, "video");
+            return {
+                id: node.id,
+                kind: "video",
+                filename: `${baseName}.${initialExt}`,
+                resolveBlob: async (signal) => {
+                    if (storageKey && !storageKey.startsWith("media/")) {
+                        const localBlob = await getMediaBlob(storageKey);
+                        if (localBlob?.size) {
+                            const ext = extensionFromMimeOrUrl(localBlob.type || node.metadata?.mimeType || "", fallbackContent, "video");
+                            return { blob: localBlob, filename: `${baseName}.${ext}` };
+                        }
+                    }
+                    const mediaUrl = await resolveMediaUrl(storageKey || undefined, fallbackContent);
+                    if (!mediaUrl) throw new Error(t("apiErrors.noPlayableVideo"));
+                    const blob = await fetchMediaBlob(mediaUrl, signal);
+                    const ext = extensionFromMimeOrUrl(blob.type || node.metadata?.mimeType || "", mediaUrl, "video");
+                    return { blob, filename: `${baseName}.${ext}` };
+                },
+            };
+        });
+        setBatchDownloadItems(items);
+    }, [selectedDownloadableVideos, t]);
     const canGroupSelection = canGroupSelectedNodes(selectedNodeIds, nodes);
     const canUngroupSelection = canUngroupSelectedNodes(selectedNodeIds, nodes);
     const activeNodeId = hasMultipleSelectedNodes ? null : hoveredNodeId || (selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null);
@@ -2712,7 +2756,7 @@ function InfiniteCanvasPage() {
             } catch (error) {
                 if (isGenerationCanceled(error)) return;
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.maskFailed");
-                notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"));
+                notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"), t("apiErrors.contentBlocked"));
                 setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
             } finally {
                 finishGenerationRequest(childId, controller);
@@ -3031,7 +3075,7 @@ function InfiniteCanvasPage() {
                 } catch (error) {
                     if (!isGenerationCanceled(error)) {
                         const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
-                        notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"));
+                        notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"), t("apiErrors.contentBlocked"));
                         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node)));
                     }
                 } finally {
@@ -3432,7 +3476,7 @@ function InfiniteCanvasPage() {
                 const mediaPending = isVideoMediaPending(error);
                 const hasTaskId = Boolean(nodesRef.current.find((item) => item.id === nodeId)?.metadata?.videoTaskId);
                 const keepPolling = !mediaPending && !isVideoTaskFailed(error) && hasTaskId;
-                if (!mediaPending && !keepPolling) notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"));
+                if (!mediaPending && !keepPolling) notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"), t("apiErrors.contentBlocked"));
                 setNodes((prev) =>
                     prev.map((node) =>
                         node.id === nodeId || pendingChildIds.includes(node.id)
@@ -3628,7 +3672,7 @@ function InfiniteCanvasPage() {
                 const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
                 const mediaPending = isVideoMediaPending(error);
                 const keepPolling = !mediaPending && !isVideoTaskFailed(error) && Boolean(node.metadata?.videoTaskId);
-                if (!mediaPending && !keepPolling) notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"));
+                if (!mediaPending && !keepPolling) notifyGenerationFailure(message, errorDetails, t("contentSafety.blockedToast"), t("apiErrors.contentBlocked"));
                 setNodes((prev) =>
                     prev.map((item) =>
                         item.id === node.id
@@ -4080,8 +4124,10 @@ function InfiniteCanvasPage() {
                         showToolbar={!isNodeDragging && !isNodeResizing}
                         canGroup={canGroupSelection}
                         canUngroup={canUngroupSelection}
+                        videoDownloadCount={selectedDownloadableVideos.length}
                         onGroup={groupSelection}
                         onUngroup={ungroupSelection}
+                        onBatchDownloadVideos={openBatchDownloadVideos}
                     />
                 ) : null}
 
@@ -4195,6 +4241,12 @@ function InfiniteCanvasPage() {
                 </Modal>
 
                 <AssetPickerModal open={assetPickerOpen} onInsert={handleAssetInsert} onClose={() => setAssetPickerOpen(false)} />
+                <BatchDownloadModal
+                    open={Boolean(batchDownloadItems)}
+                    items={batchDownloadItems || []}
+                    archiveName={currentProject?.title || titleDraft || "canvas-videos"}
+                    onClose={() => setBatchDownloadItems(null)}
+                />
             </section>
         </main>
     );

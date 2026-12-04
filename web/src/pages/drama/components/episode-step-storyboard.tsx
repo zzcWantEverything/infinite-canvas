@@ -41,6 +41,7 @@ import type { CopyMedia } from "@/components/copy/types";
 import { ModelPicker } from "@/components/model-picker";
 import { DRAMA_GRID_LAYOUTS } from "@/config/drama-styles";
 import { useCopyText } from "@/hooks/use-copy-text";
+import { isContentSafetyBlock } from "@/lib/content-safety";
 import { cn } from "@/lib/utils";
 import { ShotPromptEditor } from "@/pages/copy/components/shot-prompt-editor";
 import {
@@ -70,8 +71,11 @@ type EpisodeStepStoryboardProps = {
     projectLibrary: { roles: DramaAsset[]; scenes: DramaAsset[]; items: DramaAsset[] };
     shotImageRunning: Record<string, boolean>;
     shotVideoRunning: Record<string, boolean>;
+    shotImageErrors: Record<string, string>;
+    shotVideoErrors: Record<string, string>;
     assetRunning: Record<string, boolean>;
     batchKind: "" | "shot-image" | "shot-video" | "polish" | "download" | "split";
+    onDismissShotError: (shotId: string, kind: "video" | "image") => void;
     onUpdateEpisode: (patch: Partial<DramaEpisode>) => void;
     onUpdateSettings: (patch: Partial<DramaGenSettings>) => void;
     onSplitStoryboard: () => void;
@@ -104,8 +108,11 @@ export function EpisodeStepStoryboard({
     projectLibrary,
     shotImageRunning,
     shotVideoRunning,
+    shotImageErrors,
+    shotVideoErrors,
     assetRunning,
     batchKind,
+    onDismissShotError,
     onUpdateEpisode,
     onUpdateSettings,
     onSplitStoryboard,
@@ -473,6 +480,8 @@ export function EpisodeStepStoryboard({
     const renderShotPreviewPanel = (shot: DramaShot, index: number, large = false) => {
         const videoRunning = Boolean(shotVideoRunning[shot.id]);
         const imageRunning = Boolean(shotImageRunning[shot.id]);
+        const videoError = !videoRunning ? shotVideoErrors[shot.id] : "";
+        const imageError = !imageRunning ? shotImageErrors[shot.id] : "";
         const hasVideo = Boolean(shot.video?.url);
         const hasStoryboard = Boolean(shot.storyboardImage?.url);
         const effectiveRatio = shot.override?.videoRatio || episode.settings.videoRatio || "9:16";
@@ -565,6 +574,56 @@ export function EpisodeStepStoryboard({
                         </div>
                     ) : null}
                 </div>
+
+                {videoError ? (
+                    <div
+                        className={cn(
+                            "flex items-start gap-2 rounded-xl border px-2.5 py-2 text-[11px] leading-relaxed",
+                            isContentSafetyBlock(videoError)
+                                ? "border-amber-300/80 bg-amber-50/90 text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-200"
+                                : "border-rose-300/80 bg-rose-50/90 text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200",
+                        )}
+                    >
+                        <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+                        <div className="min-w-0 flex-1 break-words">
+                            <span className="font-semibold">视频生成失败：</span>
+                            <span>{videoError}</span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => onDismissShotError(shot.id, "video")}
+                            aria-label="关闭失败提示"
+                            className="shrink-0 cursor-pointer rounded p-0.5 opacity-70 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                        >
+                            <X className="size-3" />
+                        </button>
+                    </div>
+                ) : null}
+
+                {imageError ? (
+                    <div
+                        className={cn(
+                            "flex items-start gap-2 rounded-xl border px-2.5 py-2 text-[11px] leading-relaxed",
+                            isContentSafetyBlock(imageError)
+                                ? "border-amber-300/80 bg-amber-50/90 text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-200"
+                                : "border-rose-300/80 bg-rose-50/90 text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-200",
+                        )}
+                    >
+                        <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+                        <div className="min-w-0 flex-1 break-words">
+                            <span className="font-semibold">分镜图生成失败：</span>
+                            <span>{imageError}</span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => onDismissShotError(shot.id, "image")}
+                            aria-label="关闭失败提示"
+                            className="shrink-0 cursor-pointer rounded p-0.5 opacity-70 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                        >
+                            <X className="size-3" />
+                        </button>
+                    </div>
+                ) : null}
 
                 <div className="flex flex-col gap-1.5">
                     <Button
@@ -1184,6 +1243,10 @@ export function EpisodeStepStoryboard({
                                                 {shot.video?.url ? (
                                                     <Tag color="green" className="m-0 text-[10px]">
                                                         已生成
+                                                    </Tag>
+                                                ) : shotVideoErrors[shot.id] ? (
+                                                    <Tag color={isContentSafetyBlock(shotVideoErrors[shot.id]) ? "orange" : "red"} className="m-0 text-[10px]">
+                                                        失败
                                                     </Tag>
                                                 ) : null}
                                             </div>

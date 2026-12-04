@@ -4,6 +4,7 @@ import { ArrowLeft, Check, ChevronRight, Layers, Loader2, Save, Users, Wand2 } f
 import { nanoid } from "nanoid";
 import { useNavigate, useParams } from "react-router-dom";
 
+import { isContentSafetyBlock } from "@/lib/content-safety";
 import { cn } from "@/lib/utils";
 import { DramaAssetEditModal } from "@/pages/drama/components/asset-edit-modal";
 import { EpisodeStepAssets } from "@/pages/drama/components/episode-step-assets";
@@ -74,7 +75,14 @@ export default function DramaEpisodePage() {
 
     const [shotImageRunning, setShotImageRunning] = useState<Record<string, boolean>>({});
     const [shotVideoRunning, setShotVideoRunning] = useState<Record<string, boolean>>({});
+    const [shotImageErrors, setShotImageErrors] = useState<Record<string, string>>({});
+    const [shotVideoErrors, setShotVideoErrors] = useState<Record<string, string>>({});
     const [batchKind, setBatchKind] = useState<"" | "shot-image" | "shot-video" | "polish" | "download" | "split">("");
+
+    useEffect(() => {
+        setShotImageErrors({});
+        setShotVideoErrors({});
+    }, [projectId, episodeId]);
 
     const syncProject = useCallback((updater: DramaProjectRecord | ((prev: DramaProjectRecord | null) => DramaProjectRecord | null)) => {
         setProject((prev) => {
@@ -312,6 +320,8 @@ export default function DramaEpisodePage() {
                 shots,
                 ...(moveToStep3 ? { step: 3 } : {}),
             });
+            setShotImageErrors({});
+            setShotVideoErrors({});
             message.success(`已按 ${shotUnitTarget}s 节奏拆解出 ${shots.length} 个分镜`);
         } catch (err) {
             message.error(err instanceof Error ? err.message : "拆解分镜失败");
@@ -384,10 +394,26 @@ export default function DramaEpisodePage() {
         }
     };
 
+    const handleDismissShotError = (shotId: string, kind: "video" | "image") => {
+        const setter = kind === "video" ? setShotVideoErrors : setShotImageErrors;
+        setter((prev) => {
+            if (!prev[shotId]) return prev;
+            const next = { ...prev };
+            delete next[shotId];
+            return next;
+        });
+    };
+
     const handleGenerateShotImage = async (shot: DramaShot) => {
         const ep = projectRef.current?.doc.episodes.find((item) => item.id === episodeId);
         if (!ep) return;
         setShotImageRunning((prev) => ({ ...prev, [shot.id]: true }));
+        setShotImageErrors((prev) => {
+            if (!prev[shot.id]) return prev;
+            const next = { ...prev };
+            delete next[shot.id];
+            return next;
+        });
         try {
             const media = await generateDramaShotImage(config, shot, ep);
             updateEpisode((prevEp) => ({
@@ -403,7 +429,13 @@ export default function DramaEpisodePage() {
                 ),
             }));
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "分镜图生成失败");
+            const errText = err instanceof Error ? err.message : "分镜图生成失败";
+            setShotImageErrors((prev) => ({ ...prev, [shot.id]: errText }));
+            if (isContentSafetyBlock(errText)) {
+                message.warning({ content: errText, duration: 6 });
+            } else {
+                message.error({ content: errText, duration: 6 });
+            }
         } finally {
             setShotImageRunning((prev) => ({ ...prev, [shot.id]: false }));
         }
@@ -413,6 +445,12 @@ export default function DramaEpisodePage() {
         const ep = projectRef.current?.doc.episodes.find((item) => item.id === episodeId);
         if (!ep) return;
         setShotVideoRunning((prev) => ({ ...prev, [shot.id]: true }));
+        setShotVideoErrors((prev) => {
+            if (!prev[shot.id]) return prev;
+            const next = { ...prev };
+            delete next[shot.id];
+            return next;
+        });
         try {
             const media = await generateDramaShotVideo(config, shot, ep);
             updateEpisode((prevEp) => ({
@@ -428,7 +466,13 @@ export default function DramaEpisodePage() {
                 ),
             }));
         } catch (err) {
-            message.error(err instanceof Error ? err.message : "视频生成失败");
+            const errText = err instanceof Error ? err.message : "视频生成失败";
+            setShotVideoErrors((prev) => ({ ...prev, [shot.id]: errText }));
+            if (isContentSafetyBlock(errText)) {
+                message.warning({ content: errText, duration: 6 });
+            } else {
+                message.error({ content: errText, duration: 6 });
+            }
         } finally {
             setShotVideoRunning((prev) => ({ ...prev, [shot.id]: false }));
         }
@@ -737,8 +781,11 @@ export default function DramaEpisodePage() {
                         projectLibrary={project.doc.library}
                         shotImageRunning={shotImageRunning}
                         shotVideoRunning={shotVideoRunning}
+                        shotImageErrors={shotImageErrors}
+                        shotVideoErrors={shotVideoErrors}
                         assetRunning={assetRunning}
                         batchKind={batchKind}
+                        onDismissShotError={handleDismissShotError}
                         onUpdateEpisode={(patch) => updateEpisode(patch)}
                         onUpdateSettings={handleUpdateSettings}
                         onSplitStoryboard={() => void handleSplitStoryboard(false)}

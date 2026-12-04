@@ -177,6 +177,10 @@ export function catalogVariant(model: string): CatalogVariant | null {
     return key ? (variantIndex.get(key) ?? null) : null;
 }
 
+export function listCatalogVariants(): CatalogVariant[] {
+    return variantIndex ? Array.from(variantIndex.values()) : [];
+}
+
 /** 读取目录缓存里按次限量的剩余份数（未限量或未知返回 null，保留 0 份）。 */
 export function catalogVariantStock(model: string): { limited: true; remaining: number } | null {
     const stock = catalogVariant(model)?.stock;

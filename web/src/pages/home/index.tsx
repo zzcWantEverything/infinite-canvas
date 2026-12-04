@@ -1,6 +1,6 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import { Button, Input } from "antd";
-import { BookOpen, Image as ImageIcon, Sparkles, Video } from "lucide-react";
+import { Image as ImageIcon, Sparkles, Video } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
@@ -69,9 +69,6 @@ export default function IndexPage() {
                                         </button>
                                     ))}
                                 </div>
-                                <Button type="text" size="small" icon={<BookOpen className="size-4" />} onClick={() => navigate("/prompts")} className="hidden !text-stone-500 sm:inline-flex dark:!text-stone-400">
-                                    {t("workbench.viewPrompts")}
-                                </Button>
                             </div>
 
                             <Button type="primary" size="large" shape="round" icon={<Sparkles className="size-4" />} onClick={submit} className="w-full !px-6 sm:w-auto">

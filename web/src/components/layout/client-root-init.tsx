@@ -4,7 +4,6 @@ import { App } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { useConfigStore } from "@/stores/use-config-store";
-import { usePromptSourceScheduler } from "@/hooks/use-prompt-source-scheduler";
 import { AppUpdateBanner } from "@/components/layout/app-update-banner";
 import { setApiErrorNotifier } from "@/services/api/http";
 import { repairChannelCredentials, validateSession } from "@/services/api/session";
@@ -19,8 +18,6 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     const importChannelCredentials = useConfigStore((state) => state.importChannelCredentials);
     const userHydrated = useUserStore((state) => state.hydrated);
     const currentUserId = useUserStore((state) => state.session?.user?.id ?? null);
-
-    usePromptSourceScheduler();
 
     // 把 antd 的 message 交给请求层，非 React 的请求失败也能提示用户。
     useEffect(() => {
