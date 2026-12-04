@@ -48,12 +48,15 @@ export type VideoModelCapability = {
     price: Record<string, VideoModelPrice> & { default?: VideoModelPrice };
 };
 
-// 界面只渲染这两档，目录里出现别的档位时不能直接塞进来（会让分辨率网格空掉）。
-const KNOWN_RESOLUTION_TIERS = ["480", "720", "1080"];
+// 界面渲染的已知清晰度档位（含 2K/4K，目录里出现未知档位时过滤掉）。
+const KNOWN_RESOLUTION_TIERS = ["480", "720", "1080", "2k", "4k"];
 const KNOWN_RATIOS: string[] = videoRatioOptions.map((item) => item.value);
 
 function normalizeResolutionTier(value: string) {
-    const tier = String(value || "").trim().replace(/[pP]$/, "");
+    const raw = String(value || "").trim().toLowerCase();
+    if (raw === "2k" || raw === "1440" || raw === "1440p") return "2k";
+    if (raw === "4k" || raw === "2160" || raw === "2160p") return "4k";
+    const tier = raw.replace(/[pP]$/, "");
     return /^\d+$/.test(tier) ? tier : "";
 }
 
@@ -133,7 +136,7 @@ export function videoModelDefaultResolution(model: string): string | undefined {
     if (!capability) return undefined;
     const resField = capability.fields?.resolution;
     const explicitDefault = typeof resField?.default === "string"
-        ? resField.default.trim().replace(/p$/i, "")
+        ? normalizeResolutionTier(resField.default)
         : "";
     if (explicitDefault) return explicitDefault;
     if (capability.billingUnit === "second" && variant) {
@@ -203,6 +206,8 @@ const tierMaxPixels: Record<string, [number, number]> = {
     "480": [854, 480],
     "720": [1280, 720],
     "1080": [1920, 1080],
+    "2k": [2560, 1440],
+    "4k": [3840, 2160],
 };
 
 export function estimateVideoPrice(capability: VideoModelCapability, options: { seconds: number; resolution: string; hasReferenceVideo: boolean }) {

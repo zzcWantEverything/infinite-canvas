@@ -95,14 +95,24 @@ export function EpisodeStepScript({
                     className="mt-3 flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-stone-200/80 bg-stone-50/70 p-3 text-left transition hover:border-amber-500/60 dark:border-stone-800 dark:bg-stone-900/40 dark:hover:border-amber-500/50"
                 >
                     <div className="flex min-w-0 items-center gap-3">
-                        <div
-                            className={`flex size-11 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br ${
-                                activeStyle.gradient || "from-amber-700 to-stone-900"
-                            }`}
-                            style={{ color: "#fff" }}
-                        >
-                            <Palette className="size-5" />
-                        </div>
+                        {activeStyle.coverImage ? (
+                            <div className="h-11 w-16 shrink-0 overflow-hidden rounded-lg border border-stone-200/60 dark:border-stone-700/60">
+                                <img
+                                    src={activeStyle.coverImage}
+                                    alt={episode.styleName || activeStyle.name}
+                                    className="size-full object-cover"
+                                />
+                            </div>
+                        ) : (
+                            <div
+                                className={`flex size-11 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br ${
+                                    activeStyle.gradient || "from-amber-700 to-stone-900"
+                                }`}
+                                style={{ color: "#fff" }}
+                            >
+                                <Palette className="size-5" />
+                            </div>
+                        )}
                         <div className="min-w-0">
                             <div className="flex items-center gap-2">
                                 <span className="truncate text-sm font-semibold text-stone-900 dark:text-stone-100">

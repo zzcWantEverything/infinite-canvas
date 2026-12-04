@@ -50,6 +50,7 @@ import { flushCanvasLocalPersistence, useCanvasStore } from "@/stores/canvas/use
 import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
 import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, reconcileNodePromptsOnReferenceChange, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { BATCH_DROP_COL_GAP, layoutBatchNodesGrid } from "@/lib/canvas/canvas-batch-layout";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, getConnectionTargetAnchor, getGroupWrapRect, normalizeConnection, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
@@ -1461,6 +1462,55 @@ function InfiniteCanvasPage() {
         setConnections((prev) => [...prev, { id: nanoid(), fromNodeId, toNodeId: referencePickerNodeId }]);
     }, [referenceConnectedNodeIds, referencePickerNodeId]);
 
+    const connectNodeReferences = useCallback((toNodeId: string, fromNodeIds: string[]): CanvasResourceReference[] => {
+        const currentNodes = nodesRef.current;
+        const targetNode = currentNodes.find((item) => item.id === toNodeId);
+        if (!targetNode) return [];
+
+        const currentConnections = connectionsRef.current;
+        const configConnection =
+            targetNode.type !== CanvasNodeType.Config
+                ? currentConnections.find(
+                      (conn) =>
+                          conn.fromNodeId === toNodeId &&
+                          currentNodes.find((item) => item.id === conn.toNodeId)?.type === CanvasNodeType.Config,
+                  )
+                : undefined;
+        const actualTargetId = configConnection ? configConnection.toNodeId : toNodeId;
+
+        const existingInputNodes = currentConnections
+            .filter((conn) => conn.toNodeId === actualTargetId)
+            .map((conn) => currentNodes.find((item) => item.id === conn.fromNodeId))
+            .filter((item): item is CanvasNodeData => Boolean(item));
+        const existingResourceIds = new Set<string>();
+        for (const src of existingInputNodes) {
+            if (src.type === CanvasNodeType.Group) {
+                for (const member of getGroupResourceNodes(src.id, currentNodes)) {
+                    existingResourceIds.add(member.id);
+                }
+            } else {
+                existingResourceIds.add(src.id);
+            }
+        }
+
+        const additions: CanvasConnection[] = [];
+        for (const fromNodeId of fromNodeIds) {
+            if (!fromNodeId || fromNodeId === actualTargetId || fromNodeId === toNodeId) continue;
+            if (existingResourceIds.has(fromNodeId)) continue;
+            const source = currentNodes.find((item) => item.id === fromNodeId);
+            if (!source || !isCanvasReferenceNode(source, currentNodes)) continue;
+            existingResourceIds.add(fromNodeId);
+            additions.push({ id: nanoid(), fromNodeId, toNodeId: actualTargetId });
+        }
+
+        const nextConnections = additions.length ? [...currentConnections, ...additions] : currentConnections;
+        if (additions.length) {
+            connectionsRef.current = nextConnections;
+            setConnections(nextConnections);
+        }
+        return buildNodeMentionReferences(targetNode, currentNodes, nextConnections);
+    }, []);
+
     useEffect(() => {
         if (!referencePickerNodeId) return;
         const exit = (event: KeyboardEvent) => {
@@ -2068,6 +2118,88 @@ function InfiniteCanvasPage() {
             }
         },
         [message, t],
+    );
+
+    const prepareMediaFileNode = useCallback(
+        async (file: File): Promise<Omit<CanvasNodeData, "position"> | null> => {
+            try {
+                if (isAudioFile(file)) {
+                    assertCanvasMediaSize(file, "audio", file.name);
+                    const audio = await uploadMediaFile(file, "audio");
+                    const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                    return {
+                        id: `audio-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                        type: CanvasNodeType.Audio,
+                        title: file.name,
+                        width: spec.width,
+                        height: spec.height,
+                        metadata: audioMetadata(audio),
+                    };
+                }
+                if (file.type.startsWith("video/")) {
+                    assertCanvasMediaSize(file, "video", file.name);
+                    const video = await uploadMediaFile(file, "video");
+                    const videoSize = nodeSizeByWidth(video.width || 1280, video.height || 720);
+                    return {
+                        id: `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                        type: CanvasNodeType.Video,
+                        title: file.name,
+                        width: videoSize.width,
+                        height: videoSize.height,
+                        metadata: videoMetadata(video),
+                    };
+                }
+                const image = await uploadImage(file);
+                const fallback = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+                const imageSize = nodeSizeByWidth(image.width || fallback.width, image.height || fallback.height);
+                return {
+                    id: `image-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                    type: CanvasNodeType.Image,
+                    title: file.name,
+                    width: imageSize.width,
+                    height: imageSize.height,
+                    metadata: imageMetadata(image),
+                };
+            } catch (error) {
+                message.error(error instanceof Error && error.message ? error.message : t("canvas.sidePanel.addFailed"));
+                return null;
+            }
+        },
+        [message, t],
+    );
+
+    const importMediaFilesAtPosition = useCallback(
+        async (files: File[], anchor: Position, options?: { align?: "first-centered" | "top-left" }) => {
+            if (!files.length) return;
+            // 并发限制 4，保持原始文件顺序，读取真实宽高后统一做非重叠网格排布。
+            const results: Array<Omit<CanvasNodeData, "position"> | null> = new Array(files.length).fill(null);
+            let cursor = 0;
+            const workerCount = Math.min(4, files.length);
+            await Promise.all(
+                Array.from({ length: workerCount }, async () => {
+                    while (cursor < files.length) {
+                        const idx = cursor++;
+                        results[idx] = await prepareMediaFileNode(files[idx]);
+                    }
+                }),
+            );
+            const ready = results.filter((item): item is Omit<CanvasNodeData, "position"> => Boolean(item));
+            if (!ready.length) return;
+
+            const placed: CanvasNodeData[] = layoutBatchNodesGrid(ready, anchor, {
+                align: options?.align ?? "first-centered",
+            });
+            setNodes((prev) => [...prev, ...placed]);
+            setSelectedNodeIds(new Set(placed.map((item) => item.id)));
+            setSelectedConnectionId(null);
+            if (placed.length === 1 && placed[0].type !== CanvasNodeType.Audio) {
+                setDialogNodeId(placed[0].id);
+            } else {
+                // 批量导入时不自动展开 600px 提示词面板遮挡网格，保持素材和名称完整可见。
+                setDialogNodeId(null);
+            }
+        },
+        [prepareMediaFileNode],
     );
 
     const createTextNodeFromClipboard = useCallback(
@@ -2697,18 +2829,26 @@ function InfiniteCanvasPage() {
                     (containerRef.current?.getBoundingClientRect().left || 0) + size.width / 2,
                     (containerRef.current?.getBoundingClientRect().top || 0) + size.height / 2,
                 );
-            const STAGGER = 40; // Offset between multiple imported files.
 
             try {
-                // When replacing a target node, use the first file as the replacement and create the rest nearby.
+                // When replacing a target node, use the first file as the replacement and create the rest neatly to its right.
                 if (target?.nodeId) {
                     const [first, ...rest] = files;
+                    const existingTarget = nodesRef.current.find((item) => item.id === target.nodeId);
+                    let replacedRightX = basePosition.x + BATCH_DROP_COL_GAP;
+                    let replacedTopY = basePosition.y;
 
                     // Replace the target node with the first file.
                     if (isAudioFile(first)) {
                         assertCanvasMediaSize(first, "audio", first.name);
                         const audio = await uploadMediaFile(first, "audio");
                         const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                        if (existingTarget) {
+                            const nextX = existingTarget.position.x + existingTarget.width / 2 - spec.width / 2;
+                            const nextY = existingTarget.position.y + existingTarget.height / 2 - spec.height / 2;
+                            replacedRightX = nextX + spec.width + BATCH_DROP_COL_GAP;
+                            replacedTopY = nextY;
+                        }
                         setNodes((prev) =>
                             prev.map((node) =>
                                 node.id === target.nodeId
@@ -2730,6 +2870,12 @@ function InfiniteCanvasPage() {
                         assertCanvasMediaSize(first, "video", first.name);
                         const video = await uploadMediaFile(first, "video");
                         const nextSize = nodeSizeByWidth(video.width || 1280, video.height || 720);
+                        if (existingTarget) {
+                            const nextX = existingTarget.position.x + existingTarget.width / 2 - nextSize.width / 2;
+                            const nextY = existingTarget.position.y + existingTarget.height / 2 - nextSize.height / 2;
+                            replacedRightX = nextX + nextSize.width + BATCH_DROP_COL_GAP;
+                            replacedTopY = nextY;
+                        }
                         setNodes((prev) =>
                             prev.map((node) =>
                                 node.id === target.nodeId
@@ -2750,6 +2896,10 @@ function InfiniteCanvasPage() {
                     } else {
                         const image = await uploadImage(first);
                         const s = nodeSizeByWidth(image.width, image.height);
+                        if (existingTarget) {
+                            replacedRightX = existingTarget.position.x + s.width + BATCH_DROP_COL_GAP;
+                            replacedTopY = existingTarget.position.y;
+                        }
                         setNodes((prev) =>
                             prev.map((node) =>
                                 node.id === target.nodeId
@@ -2781,31 +2931,12 @@ function InfiniteCanvasPage() {
                         setSelectedConnectionId(null);
                     }
 
-                    // Create the remaining files near the target node.
-                    for (let i = 0; i < rest.length; i++) {
-                        const offsetPos = { x: basePosition.x + (i + 1) * STAGGER, y: basePosition.y + (i + 1) * STAGGER };
-                        const f = rest[i];
-                        if (isAudioFile(f)) {
-                            void createAudioFileNode(f, offsetPos);
-                        } else if (f.type.startsWith("video/")) {
-                            void createVideoFileNode(f, offsetPos);
-                        } else {
-                            void createImageFileNode(f, offsetPos);
-                        }
+                    // Arrange remaining files in a clean grid to the right of the replaced node.
+                    if (rest.length) {
+                        await importMediaFilesAtPosition(rest, { x: replacedRightX, y: replacedTopY }, { align: "top-left" });
                     }
                 } else {
-                    // Without a replacement target, create all files near the canvas center.
-                    for (let i = 0; i < files.length; i++) {
-                        const offsetPos = { x: basePosition.x + i * STAGGER, y: basePosition.y + i * STAGGER };
-                        const f = files[i];
-                        if (isAudioFile(f)) {
-                            void createAudioFileNode(f, offsetPos);
-                        } else if (f.type.startsWith("video/")) {
-                            void createVideoFileNode(f, offsetPos);
-                        } else {
-                            void createImageFileNode(f, offsetPos);
-                        }
-                    }
+                    await importMediaFilesAtPosition(files, basePosition);
                 }
             } catch (error) {
                 message.error(error instanceof Error && error.message ? error.message : t("canvas.sidePanel.addFailed"));
@@ -2814,7 +2945,7 @@ function InfiniteCanvasPage() {
                 event.target.value = "";
             }
         },
-        [createAudioFileNode, createImageFileNode, createVideoFileNode, message, screenToCanvas, size.height, size.width, t],
+        [importMediaFilesAtPosition, message, screenToCanvas, size.height, size.width, t],
     );
 
     const handleDrop = useCallback(
@@ -2826,20 +2957,9 @@ function InfiniteCanvasPage() {
             if (!files.length) return;
 
             const basePos = screenToCanvas(event.clientX, event.clientY);
-            const STAGGER = 40;
-            for (let i = 0; i < files.length; i++) {
-                const pos = { x: basePos.x + i * STAGGER, y: basePos.y + i * STAGGER };
-                const f = files[i];
-                if (isAudioFile(f)) {
-                    void createAudioFileNode(f, pos);
-                } else if (f.type.startsWith("video/")) {
-                    void createVideoFileNode(f, pos);
-                } else {
-                    void createImageFileNode(f, pos);
-                }
-            }
+            void importMediaFilesAtPosition(files, basePos);
         },
-        [createAudioFileNode, createImageFileNode, createVideoFileNode, screenToCanvas],
+        [importMediaFilesAtPosition, screenToCanvas],
     );
 
     const startTitleEditing = useCallback(() => {
@@ -3703,6 +3823,7 @@ function InfiniteCanvasPage() {
                     onChange={(composerContent) => handleConfigNodeChange(panelNode.id, { composerContent })}
                     onClose={() => setDialogNodeId(null)}
                     onDisconnectReference={disconnectNodeReference}
+                    onConnectReferences={connectNodeReferences}
                     onStartReferenceSelection={startNodeReferenceSelection}
                 />
             ) : (
@@ -3721,6 +3842,7 @@ function InfiniteCanvasPage() {
                         if (target) void queryVideoNodeTask(target);
                     }}
                     onDisconnectReference={disconnectNodeReference}
+                    onConnectReferences={connectNodeReferences}
                     onStartReferenceSelection={startNodeReferenceSelection}
                     modeOverride={getNodeDefinition(panelNode.type)?.useBuiltinPanel?.mode}
                     onImageSettingsOpenChange={(open) => {
@@ -3729,7 +3851,7 @@ function InfiniteCanvasPage() {
                     }}
                 />
             ),
-        [configInputsById, confirmStopGeneration, connectedNodesByNodeId, disconnectNodeReference, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
+        [configInputsById, confirmStopGeneration, connectNodeReferences, connectedNodesByNodeId, disconnectNodeReference, handleConfigNodeChange, handleGenerateNode, handleNodePromptChange, mentionReferencesByNodeId, nodes, renderPluginPanel, runningNodeId, startNodeReferenceSelection],
     );
 
     const renderNodeContentPanel = useCallback(

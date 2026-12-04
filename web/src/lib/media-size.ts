@@ -110,6 +110,8 @@ export function parseVideoResolution(value: string | undefined) {
     const raw = String(value || "").trim().toLowerCase();
     if (raw === "low") return "480";
     if (raw === "auto" || raw === "high" || raw === "medium") return "720";
+    if (raw === "2k" || raw === "1440" || raw === "1440p") return "2k";
+    if (raw === "4k" || raw === "2160" || raw === "2160p") return "4k";
     const number = raw.replace(/p$/i, "");
     return /^\d+$/.test(number) && Number(number) > 0 ? number : "720";
 }
@@ -130,11 +132,18 @@ export function inferVideoRatio(size: string) {
         }, "16:9");
 }
 
+function videoResolutionShortEdge(resolution: string): number {
+    const parsed = parseVideoResolution(resolution);
+    if (parsed === "4k") return 2160;
+    if (parsed === "2k") return 1440;
+    return Math.max(1, Math.floor(Number(parsed) || 720));
+}
+
 export function computeVideoSize(resolution: string, ratio: string) {
     if (ratio === "auto" || !ratio) return "auto";
     const parsed = parseAspectRatio(ratio);
     if (!parsed) return "auto";
-    const p = Math.max(1, Math.floor(Number(parseVideoResolution(resolution)) || 720));
+    const p = videoResolutionShortEdge(resolution);
     const landscape = parsed.width >= parsed.height;
     const width = evenRound(landscape ? (p * parsed.width) / parsed.height : p);
     const height = evenRound(landscape ? p : (p * parsed.height) / parsed.width);

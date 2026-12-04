@@ -4,6 +4,7 @@ export type DramaCreationMode = "multi_ref" | "multi_grid";
 export type DramaGridLayout = "storyboard" | "single" | "grid4" | "grid6" | "grid9";
 export type DramaSceneStyleId = "single" | "fourView" | "sheet" | "concept";
 export type DramaAssetSection = "roles" | "scenes" | "items";
+export type DramaShotUnitTarget = 15 | 30;
 
 export type DramaMedia = {
     url: string;
@@ -40,6 +41,8 @@ export type DramaStylePreset = {
     prompt: string;
     isCustom?: boolean;
     gradient?: string;
+    coverImage?: string;
+    coverStorageKey?: string;
 };
 
 export type DramaGenSettings = CopyGenSettings & {
@@ -47,6 +50,7 @@ export type DramaGenSettings = CopyGenSettings & {
     showRoleName: boolean;
     gridLayout: DramaGridLayout;
     textModel: string;
+    shotUnitTarget: DramaShotUnitTarget;
 };
 
 export type DramaShot = {

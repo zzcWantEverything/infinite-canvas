@@ -39,6 +39,18 @@ const DYNAMIC_PROMO_PATTERN = /^model-\d+$/;
 const PROMO_GROUP_LABEL = "特惠优选";
 const PROMO_GROUP_KEY = `override:${PROMO_GROUP_LABEL}`;
 const DAILY_PROMO_GROUP_LABEL = "今日特惠";
+// 新上架的两款 DD Seedance 2.5 归入「特惠优选」并固定排在最顶部。
+const PINNED_TOP_VIDEO_MODELS = ["seedance_v2.5", "seedance_v2.5_full"];
+
+function bareOptionName(value: string) {
+    const idx = value.indexOf("::");
+    return idx >= 0 ? value.slice(idx + 2) : value;
+}
+
+function pinnedVideoOrder(value: string): number {
+    const idx = PINNED_TOP_VIDEO_MODELS.indexOf(bareOptionName(value));
+    return idx >= 0 ? idx : PINNED_TOP_VIDEO_MODELS.length;
+}
 
 type MutableModelPickerItem = {
     value: string;
@@ -110,6 +122,17 @@ export function groupModelOptions(
 
     options.forEach((option, order) => {
         const sortPrice = option.sortPrice ?? null;
+        const displayName = option.variantDisplayName ?? option.card?.displayName ?? option.name;
+        if (PINNED_TOP_VIDEO_MODELS.includes(option.name)) {
+            appendGroupItem(groups, PROMO_GROUP_KEY, PROMO_GROUP_LABEL, {
+                value: option.value,
+                label: displayName,
+                fullLabel: displayName,
+                sortPrice,
+                order,
+            });
+            return;
+        }
         const isExplicitVariantGroup = Boolean(
             option.card && (option.card.variantCount > 1 || option.card.key !== option.name)
         );
@@ -131,7 +154,6 @@ export function groupModelOptions(
             return;
         }
 
-        const displayName = option.variantDisplayName ?? option.card?.displayName ?? option.name;
         if (DYNAMIC_PROMO_PATTERN.test(option.name) && displayName.includes("特惠")) {
             const label = overrideItemLabel(displayName);
             appendGroupItem(groups, PROMO_GROUP_KEY, PROMO_GROUP_LABEL, {
@@ -180,12 +202,24 @@ export function groupModelOptions(
 
         for (const group of ordered) {
             group.items.sort((a, b) => {
+                const pinnedDiff = pinnedVideoOrder(a.value) - pinnedVideoOrder(b.value);
+                if (pinnedDiff !== 0) return pinnedDiff;
                 const bucketDiff = videoItemBucket(a.fullLabel) - videoItemBucket(b.fullLabel);
                 if (bucketDiff !== 0) return bucketDiff;
                 const priceDiff = comparablePrice(a.sortPrice) - comparablePrice(b.sortPrice);
-                if (priceDiff !== 0) return priceDiff;
+                if (Number.isFinite(priceDiff) && priceDiff !== 0) return priceDiff;
                 return a.order - b.order;
             });
+        }
+    } else {
+        for (const group of ordered) {
+            if (group.key === PROMO_GROUP_KEY) {
+                group.items.sort((a, b) => {
+                    const pinnedDiff = pinnedVideoOrder(a.value) - pinnedVideoOrder(b.value);
+                    if (pinnedDiff !== 0) return pinnedDiff;
+                    return a.order - b.order;
+                });
+            }
         }
     }
 

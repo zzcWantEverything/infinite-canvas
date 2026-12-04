@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Drawer, Popconfirm, Select, Switch, Tag } from "antd";
+import { Button, Drawer, Popconfirm, Select, Switch, Tag, Tooltip } from "antd";
 import {
     ArrowRight,
     Check,
@@ -19,6 +19,8 @@ import { CharacterStyleSelect, copyImageScaleOptions } from "@/components/copy/c
 import { ModelPicker } from "@/components/model-picker";
 import { characterStyleOf } from "@/config/character-styles";
 import { DRAMA_SCENE_STYLES } from "@/config/drama-styles";
+import { cn } from "@/lib/utils";
+import { normalizeDramaShotUnitTarget, patchDramaShotUnitTarget } from "@/services/api/drama";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { DramaAsset, DramaAssetSection, DramaEpisode, DramaGenSettings, DramaSceneStyleId } from "@/types/drama";
 
@@ -74,6 +76,10 @@ export function EpisodeStepAssets({
 
     const roleRatio = characterStyleOf(episode.settings.characterStyle).aspectRatio;
     const disabled = batchGenerating || splittingShots;
+    const shotUnitTarget = normalizeDramaShotUnitTarget(episode.settings.shotUnitTarget);
+    const handleSelectShotUnit = (sec: 15 | 30) => {
+        onUpdateSettings(patchDramaShotUnitTarget(episode.settings, sec));
+    };
 
     const sceneStyleOptions = DRAMA_SCENE_STYLES.map((style) => ({
         value: style.id,
@@ -292,6 +298,32 @@ export function EpisodeStepAssets({
                         >
                             批量生图
                         </Button>
+                        <Tooltip title="单条分镜目标时长：15s 约 10~15 秒/条，30s 约 20~30 秒/条（将连续镜头合并，减少条数）">
+                            <div className="flex h-8 items-center gap-1 rounded-xl border border-stone-200/70 bg-stone-50/60 pl-2.5 pr-1 dark:border-stone-800 dark:bg-stone-900/40">
+                                <span className="text-[11px] text-stone-400">分镜时长</span>
+                                <span className="mx-1 h-3.5 w-px bg-stone-200 dark:bg-stone-700" />
+                                {([15, 30] as const).map((sec) => {
+                                    const active = shotUnitTarget === sec;
+                                    return (
+                                        <button
+                                            key={sec}
+                                            type="button"
+                                            disabled={disabled}
+                                            aria-pressed={active}
+                                            onClick={() => handleSelectShotUnit(sec)}
+                                            className={cn(
+                                                "cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40",
+                                                active
+                                                    ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                                                    : "text-stone-500 hover:bg-stone-200/60 dark:text-stone-400 dark:hover:bg-stone-800",
+                                            )}
+                                        >
+                                            {sec}s
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </Tooltip>
                         <Button
                             type="primary"
                             icon={<ArrowRight className="size-3.5" />}

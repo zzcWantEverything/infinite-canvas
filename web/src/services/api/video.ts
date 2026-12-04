@@ -237,6 +237,10 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     // size 是唯一能把用户选的横竖屏传给上游的字段（网关插件按它反推 ratio）：
     // 传空等于交给上游默认值，所以「auto」时不塞兜底尺寸，免得替用户做了横屏决定。
     if (normalizedSize) body.append("size", mapVideoSize(normalizedSize));
+    if (capability?.resolutions?.length) {
+        const tier = normalizeResolutionTier(capability, config.vquality);
+        body.append("resolution", normalizeVideoResolution(tier));
+    }
     images.forEach((file, index) => body.append("input_reference", file, referenceFileName(file, index, "png")));
     videos.forEach((file, index) => body.append("videos", file, referenceFileName(file, index, "mp4")));
     audios.forEach((file, index) => body.append("audios", file, referenceFileName(file, index, "mp3")));
@@ -775,7 +779,7 @@ function mapVideoSize(size: string) {
     const height = Number(match[2]);
     if (!width || !height) return "720x1280";
     const shortEdgeRaw = Math.min(width, height);
-    const shortEdge = shortEdgeRaw <= 480 ? 480 : shortEdgeRaw <= 720 ? 720 : 1080;
+    const shortEdge = shortEdgeRaw <= 480 ? 480 : shortEdgeRaw <= 720 ? 720 : shortEdgeRaw <= 1080 ? 1080 : shortEdgeRaw <= 1440 ? 1440 : 2160;
     const longEdge = Math.round((shortEdge * Math.max(width, height)) / shortEdgeRaw);
     return width >= height ? `${longEdge}x${shortEdge}` : `${shortEdge}x${longEdge}`;
 }
@@ -789,10 +793,8 @@ function normalizeVideoSize(value: string, resolution?: string) {
 }
 
 function normalizeVideoResolution(value: string) {
-    if (value === "low") return "480p";
-    if (value === "auto" || value === "high" || value === "medium") return "720p";
-    const resolution = value.replace(/p$/i, "") || "720";
-    return `${resolution}p`;
+    const tier = parseVideoResolution(value);
+    return /^\d+$/.test(tier) ? `${tier}p` : tier;
 }
 
 function unwrapVideoResponse(payload: ApiVideoResponse) {

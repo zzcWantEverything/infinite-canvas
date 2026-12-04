@@ -399,7 +399,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 else onContextMenu(event, data.id);
             }}
         >
-            {!referenceSelectionState && (isSelected || hovered || isEditingTitle) && (
+            {!referenceSelectionState && (isSelected || hovered || isEditingTitle || (!isGroup && Boolean((data.title || "").trim()))) && (
                 <div className="absolute left-3 top-[-28px] z-[65] max-w-[calc(100%-24px)]" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                     {isEditingTitle ? (
                         <input
@@ -421,9 +421,9 @@ export const CanvasNode = React.memo(function CanvasNode({
                     ) : (
                         <button
                             type="button"
-                            className="block max-w-full truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
+                            className={`block max-w-full truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium transition hover:border-current hover:opacity-100 ${isSelected || hovered ? "opacity-100" : "opacity-75"}`}
                             style={{ color: theme.node.text }}
-                            title={t("canvas.node.renameHint")}
+                            title={data.title ? `${data.title}（${t("canvas.node.renameHint")}）` : t("canvas.node.renameHint")}
                             onDoubleClick={(event) => {
                                 event.stopPropagation();
                                 setIsEditingTitle(true);

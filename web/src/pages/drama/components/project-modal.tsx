@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 import { Button, Input, Modal, Select, Tag } from "antd";
-import { Grid2X2, Images, Sparkles } from "lucide-react";
+import { Check, Grid2X2, Images, Sparkles } from "lucide-react";
 
 import { ModelPicker } from "@/components/model-picker";
 import { normalizeVideoSettingsForModel, videoModelResolutionOptions } from "@/components/copy/copy-settings-panel";
 import { DRAMA_GRID_LAYOUTS } from "@/config/drama-styles";
 import { cn } from "@/lib/utils";
-import { createDefaultDramaSettings } from "@/services/api/drama";
+import {
+    createDefaultDramaSettings,
+    normalizeDramaShotUnitTarget,
+    patchDramaShotUnitTarget,
+} from "@/services/api/drama";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { DramaCreationMode, DramaGenSettings, DramaGridLayout } from "@/types/drama";
 
@@ -53,10 +57,14 @@ export function DramaProjectModal({ open, mode, config, initial, loading = false
     useEffect(() => {
         if (!open) return;
         const defaults = createDefaultDramaSettings(config);
+        const merged = { ...defaults, ...(initial?.settings || {}) };
         setTitle(initial?.title ?? "");
         setDescription(initial?.description ?? "");
         setCreationMode(initial?.creationMode ?? "multi_ref");
-        setSettings({ ...defaults, ...(initial?.settings || {}) });
+        setSettings({
+            ...merged,
+            shotUnitTarget: normalizeDramaShotUnitTarget(merged.shotUnitTarget),
+        });
     }, [open, initial, config]);
 
     const patchSettings = (patch: Partial<DramaGenSettings>) => {
@@ -67,6 +75,7 @@ export function DramaProjectModal({ open, mode, config, initial, loading = false
         }));
     };
 
+    const shotUnitTarget = normalizeDramaShotUnitTarget(settings.shotUnitTarget);
     const resolutionOptions = videoModelResolutionOptions(settings.videoModel);
 
     const handleConfirm = () => {
@@ -251,6 +260,38 @@ export function DramaProjectModal({ open, mode, config, initial, loading = false
                             options={resolutionOptions}
                             onChange={(videoResolution) => patchSettings({ videoResolution })}
                         />
+                    </div>
+
+                    <div className="space-y-1.5 sm:col-span-2">
+                        <div className="text-xs font-medium text-stone-700 dark:text-stone-300">单条分镜时长</div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                            {([
+                                [15, "10~15s/条 · 常规快节奏"],
+                                [30, "20~30s/条 · 多镜合并长分镜"],
+                            ] as const).map(([sec, desc]) => {
+                                const active = shotUnitTarget === sec;
+                                return (
+                                    <button
+                                        key={sec}
+                                        type="button"
+                                        aria-pressed={active}
+                                        onClick={() => patchSettings(patchDramaShotUnitTarget(settings, sec))}
+                                        className={cn(
+                                            "flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition",
+                                            active
+                                                ? "border-amber-500/80 bg-amber-500/10 text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300"
+                                                : "border-stone-200/80 bg-stone-50/50 text-stone-700 hover:border-stone-300 dark:border-stone-800 dark:bg-stone-900/40 dark:text-stone-300 dark:hover:border-stone-700",
+                                        )}
+                                    >
+                                        <span className="flex items-center gap-1.5 text-sm font-semibold tabular-nums">
+                                            {active ? <Check className="size-3.5" /> : null}
+                                            <span>{sec}s</span>
+                                        </span>
+                                        <span className="text-[11px] opacity-75">{desc}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
                     </div>
                 </div>
             </div>

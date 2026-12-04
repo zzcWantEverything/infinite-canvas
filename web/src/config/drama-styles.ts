@@ -8,6 +8,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "真人短剧电影级质感",
         prompt: "真人现代短剧电影级实拍质感，8K超高清，电影宽银幕摄影风格，自然环境光影与真实肤质纹理，服装质感细腻，浅景深写实人物",
         gradient: "from-amber-900/80 via-stone-900 to-zinc-950",
+        coverImage: "/drama-styles/realistic-modern.webp",
     },
     {
         id: "retro-era",
@@ -15,6 +16,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "八九十年代年代剧",
         prompt: "八九十年代国产年代剧实拍质感，暖黄怀旧胶片色调，轻微胶片颗粒感，复古街景陈设与年代服装还原，自然柔和光影",
         gradient: "from-orange-900/75 via-amber-950 to-stone-950",
+        coverImage: "/drama-styles/retro-era.webp",
     },
     {
         id: "guofeng-3d",
@@ -22,6 +24,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "国风3D CG写实画风",
         prompt: "顶级国风3D CG动画电影画风，东方古典美学，高精度角色建模与飘逸丝绸布料解算，体积光与古风建筑光影层次",
         gradient: "from-yellow-800/75 via-stone-900 to-slate-950",
+        coverImage: "/drama-styles/guofeng-3d.webp",
     },
     {
         id: "jpkr-25d",
@@ -29,6 +32,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "韩系网游CG级别",
         prompt: "日韩系2.5D唯美幻想CG插画级画风，精致五官光影渲染，梦幻粒子光效，通透色彩与华丽奇幻服饰细节",
         gradient: "from-fuchsia-900/70 via-purple-950 to-slate-950",
+        coverImage: "/drama-styles/jpkr-25d.webp",
     },
     {
         id: "minguo-wkw",
@@ -36,6 +40,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "民国老上海复古调色",
         prompt: "民国老上海复古电影质感，浓郁琥珀与墨绿霓虹撞色，柔和晕影与浅景深抽帧氛围，旗袍长衫与复古暖灯光影",
         gradient: "from-amber-800/80 via-emerald-950 to-stone-950",
+        coverImage: "/drama-styles/minguo-wkw.webp",
     },
     {
         id: "ancient-live",
@@ -43,6 +48,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "中式正剧考究质感",
         prompt: "中式古装真人正剧影视实拍质感，考究汉服唐宋制式刺绣纹理，自然日光与烛火氛围光，电影级古建实景构图",
         gradient: "from-rose-950/80 via-stone-900 to-neutral-950",
+        coverImage: "/drama-styles/ancient-live.webp",
     },
     {
         id: "xianxia-cg",
@@ -50,6 +56,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "东方玄幻3D CG",
         prompt: "东方玄幻修仙3D CG风格，仙山云海与灵气光效，飘逸仙袍与法器质感，史诗级影视打光与高精细度建模",
         gradient: "from-cyan-900/75 via-slate-900 to-zinc-950",
+        coverImage: "/drama-styles/xianxia-cg.webp",
     },
     {
         id: "cantonese-live",
@@ -57,6 +64,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "港粤都市粤语对白",
         prompt: "现代港粤都市真人实拍风格，真实城市夜景霓虹与街景烟火气，自然胶片质感，粤语对白与生活化表演节奏",
         gradient: "from-sky-900/75 via-slate-900 to-neutral-950",
+        coverImage: "/drama-styles/cantonese-live.webp",
     },
     {
         id: "documentary",
@@ -64,6 +72,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "电影机实拍的纪实质感",
         prompt: "电影机实拍纪录片纪实质感，自然手持微晃呼吸感，真实环境原生态光线，无过度修饰的皮肤与环境细节",
         gradient: "from-stone-700/80 via-stone-900 to-zinc-950",
+        coverImage: "/drama-styles/documentary.webp",
     },
     {
         id: "cn-handdrawn",
@@ -71,6 +80,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "八十年代国产经典手绘动画",
         prompt: "八十年代中国美术电影学派手绘水墨重彩动画风格，传统国画线条与工笔设色，典雅东方构图与纸本肌理",
         gradient: "from-teal-900/75 via-stone-900 to-neutral-950",
+        coverImage: "/drama-styles/cn-handdrawn.webp",
     },
     {
         id: "hk-90s",
@@ -78,6 +88,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "九十年代港剧画面，粤语对白",
         prompt: "九十年代经典港剧胶片画面质感，复古暖青调色，香港茶餐厅与旧楼街道氛围，自然打光与粤语对白",
         gradient: "from-orange-800/75 via-zinc-900 to-stone-950",
+        coverImage: "/drama-styles/hk-90s.webp",
     },
     {
         id: "kids-3d",
@@ -85,6 +96,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "童趣色彩鲜艳",
         prompt: "皮克斯级3D儿童动画电影风格，色彩明快饱和，圆润可爱的角色比例与柔软毛发材质，温暖柔和全局光照",
         gradient: "from-violet-800/75 via-indigo-950 to-slate-950",
+        coverImage: "/drama-styles/kids-3d.webp",
     },
     {
         id: "anime-2d",
@@ -92,6 +104,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "二次元动漫",
         prompt: "精品日系二次元2D动漫风格，精致赛璐璐上色与通透光影，干净利落线条，富有表现力的眼神与华丽场景背景",
         gradient: "from-pink-900/70 via-rose-950 to-zinc-950",
+        coverImage: "/drama-styles/anime-2d.webp",
     },
     {
         id: "jp-cel",
@@ -99,6 +112,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "日系赛璐璐2D手绘",
         prompt: "经典日系赛璐璐2D手绘动画质感，清晰硬朗描线与高对比赛璐璐阴影，霓虹街头与戏剧性镜头构图",
         gradient: "from-blue-800/75 via-purple-950 to-zinc-950",
+        coverImage: "/drama-styles/jp-cel.webp",
     },
     {
         id: "new-cn-horror",
@@ -106,6 +120,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "中式民俗悬疑",
         prompt: "新中式民俗怪谈悬疑风格，冷暗青灰与幽暗红灯笼光影对比，中式老宅雾气弥漫，压抑诡谲的电影级氛围",
         gradient: "from-emerald-950/90 via-slate-950 to-black",
+        coverImage: "/drama-styles/new-cn-horror.webp",
     },
     {
         id: "daily-vlog",
@@ -113,6 +128,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "日常生活Vlog式",
         prompt: "现代都市日常生活Vlog实拍质感，明亮通透的自然窗光，真实居家生活场景与轻松自然的抓拍机位",
         gradient: "from-lime-900/60 via-stone-800 to-stone-950",
+        coverImage: "/drama-styles/daily-vlog.webp",
     },
     {
         id: "modern-suspense",
@@ -120,6 +136,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "犯罪悬疑电影质感",
         prompt: "现代犯罪悬疑院线电影质感，冷峻低饱和蓝灰影调，强明暗反差硬光，紧凑凌厉的压迫感构图与真实汗水肌理",
         gradient: "from-slate-800/85 via-zinc-900 to-black",
+        coverImage: "/drama-styles/modern-suspense.webp",
     },
     {
         id: "western-urban",
@@ -127,6 +144,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "院线电影级欧美质感",
         prompt: "好莱坞院线级现代欧美都市电影画风，宽动态范围电影调色，高楼落地窗都市夜景虚化光斑，高级质感服化道",
         gradient: "from-indigo-900/75 via-slate-900 to-zinc-950",
+        coverImage: "/drama-styles/western-urban.webp",
     },
     {
         id: "chibi-cute",
@@ -134,6 +152,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "2-3头身Q版萌系",
         prompt: "2-3头身Q版萌系插画与盲盒手办质感，清新柔和马卡龙色调，大眼灵动表情，治愈可爱的轻量背景",
         gradient: "from-rose-700/70 via-amber-900/80 to-stone-950",
+        coverImage: "/drama-styles/chibi-cute.webp",
     },
     {
         id: "american-comic",
@@ -141,6 +160,7 @@ export const DRAMA_STYLE_PRESETS: DramaStylePreset[] = [
         subtitle: "顶级美式漫画风格",
         prompt: "硬核美式超级英雄漫画风格，粗犷有力墨线交叉排线阴影，高饱和戏剧冲突色彩与强烈透视张力",
         gradient: "from-red-900/80 via-amber-950 to-zinc-950",
+        coverImage: "/drama-styles/american-comic.webp",
     },
 ];
 

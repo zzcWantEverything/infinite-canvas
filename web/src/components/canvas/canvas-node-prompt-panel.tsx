@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, LoaderCircle, Maximize2, RefreshCw, Square } from "lucide-react";
-import { Button, Modal, Tooltip } from "antd";
+import { App, Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -8,6 +8,7 @@ import { ContentSafetyHint } from "@/components/content-safety-notice";
 import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { CanvasAutoMentionBar } from "./canvas-auto-mention-bar";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
@@ -15,6 +16,7 @@ import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
+import { applyAutoMentionReplacements, type AutoMentionAnalysis } from "@/lib/canvas/canvas-prompt-auto-mention";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 
@@ -33,13 +35,15 @@ type CanvasNodePromptPanelProps = {
     nodes: CanvasNodeData[];
     connectedNodes?: CanvasNodeData[];
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
+    onConnectReferences?: (toNodeId: string, fromNodeIds: string[]) => CanvasResourceReference[];
     onStartReferenceSelection?: (nodeId: string) => void;
     onImageSettingsOpenChange?: (open: boolean) => void;
     modeOverride?: CanvasNodeGenerationMode; // Plugin nodes set their generation type through useBuiltinPanel.mode.
 };
 
-export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, onQueryTask, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, onQueryTask, mentionReferences = [], connectedNodes = [], onDisconnectReference, onConnectReferences, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
     const { t } = useTranslation();
+    const { message } = App.useApp();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -79,6 +83,32 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
         else onPromptChange(node.id, value);
     };
 
+    const handleConfirmAutoMentions = (
+        analysis: AutoMentionAnalysis,
+        selectedNodeIdByKey: Record<string, string>,
+    ) => {
+        const orderedNodeIds: string[] = [];
+        for (const group of analysis.groups) {
+            const targetId =
+                selectedNodeIdByKey[group.mentionKey] ||
+                (group.candidates.length === 1 ? group.candidates[0].nodeId : "");
+            if (targetId && !orderedNodeIds.includes(targetId)) {
+                orderedNodeIds.push(targetId);
+            }
+        }
+        if (!orderedNodeIds.length) return;
+        const nextRefs = onConnectReferences ? onConnectReferences(node.id, orderedNodeIds) : mentionReferences;
+        const replacementByNodeId = new Map(nextRefs.map((ref) => [ref.nodeId, ref.label]));
+        const nextPrompt = applyAutoMentionReplacements(
+            prompt,
+            analysis.spans,
+            selectedNodeIdByKey,
+            replacementByNodeId,
+        );
+        updatePrompt(nextPrompt);
+        message.success(`已自动引用并连线 ${orderedNodeIds.length} 个画布素材`);
+    };
+
     const submit = () => {
         const text = prompt.trim();
         if (!text || isRunning) return;
@@ -107,6 +137,14 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                 className="thin-scrollbar h-40 w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
                 style={{ background: "transparent", color: theme.node.text }}
                 placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
+            />
+            <CanvasAutoMentionBar
+                prompt={prompt}
+                currentNodeId={node.id}
+                nodes={nodes}
+                connectedNodes={connectedNodes}
+                onConfirm={handleConfirmAutoMentions}
+                compact
             />
             <ContentSafetyHint compact className="mt-1.5" style={{ color: theme.node.muted }} />
 
@@ -191,6 +229,13 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                         className="thin-scrollbar h-[52dvh] min-h-80 w-full cursor-text overflow-y-auto rounded-xl border p-4 text-[15px] leading-6 outline-none"
                         style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text }}
                         placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
+                    />
+                    <CanvasAutoMentionBar
+                        prompt={prompt}
+                        currentNodeId={node.id}
+                        nodes={nodes}
+                        connectedNodes={connectedNodes}
+                        onConfirm={handleConfirmAutoMentions}
                     />
                     <ContentSafetyHint className="mt-2" />
                 </div>

@@ -79,7 +79,7 @@ export const copyImageScaleOptions = scaleOptions;
 export function videoModelResolutionOptions(model: string) {
     const capability = videoModelCapability(model);
     const tiers = capability?.resolutions?.length ? capability.resolutions : ["480", "720", "1080"];
-    return tiers.map((tier) => ({ value: tier, label: `${tier}P` }));
+    return tiers.map((tier) => ({ value: tier, label: /^\d+$/.test(tier) ? `${tier}P` : tier.toUpperCase() }));
 }
 
 export function videoModelRatioOptions(model: string) {

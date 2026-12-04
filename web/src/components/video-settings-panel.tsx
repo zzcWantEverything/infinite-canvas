@@ -19,6 +19,8 @@ const resolutionOptions = [
     { value: "480", label: "480p" },
     { value: "720", label: "720p" },
     { value: "1080", label: "1080p" },
+    { value: "2k", label: "2K" },
+    { value: "4k", label: "4K" },
 ];
 const videoModeOptions = [
     { value: "frames", labelKey: "frames" },
@@ -179,7 +181,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
 }
 
 export function videoResolutionLabel(value: string) {
-    return `${parseVideoResolution(value)}p`;
+    const tier = parseVideoResolution(value);
+    return /^\d+$/.test(tier) ? `${tier}p` : tier.toUpperCase();
 }
 
 export function videoSizeLabel(value: string) {

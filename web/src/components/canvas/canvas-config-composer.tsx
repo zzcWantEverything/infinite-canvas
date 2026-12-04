@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from "react";
-import { Button, Image } from "antd";
+import { App, Button, Image } from "antd";
 import { FileText, Group, Image as ImageIcon, Music2, Video, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { applyAutoMentionReplacements, type AutoMentionAnalysis } from "@/lib/canvas/canvas-prompt-auto-mention";
+import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
+import { CanvasAutoMentionBar } from "./canvas-auto-mention-bar";
 import { CanvasHoverMediaPreview, type HoverMediaPreviewItem } from "./canvas-hover-media-preview";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 import type { CanvasNodeData } from "@/types/canvas";
@@ -21,6 +24,7 @@ type CanvasConfigComposerProps = {
     onChange: (value: string) => void;
     onClose: () => void;
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
+    onConnectReferences?: (toNodeId: string, fromNodeIds: string[]) => CanvasResourceReference[];
     onStartReferenceSelection?: (nodeId: string) => void;
 };
 
@@ -34,11 +38,13 @@ type MentionState = {
 
 export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 
-export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection }: CanvasConfigComposerProps) {
+export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onConnectReferences, onStartReferenceSelection }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
+    const { message } = App.useApp();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
+    const lastEmittedRef = useRef(value);
     const hoveredChipElRef = useRef<HTMLElement | null>(null);
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
@@ -67,9 +73,9 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
     }, [inputs, mention]);
 
     useEffect(() => {
-        if (document.activeElement === editorRef.current) return;
         const editor = editorRef.current;
         if (!editor) return;
+        if (document.activeElement === editor && value === lastEmittedRef.current) return;
         clearChipHover();
         editor.textContent = "";
         tokens.forEach((token) => {
@@ -80,14 +86,42 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
             const input = referenceById.get(token.nodeId);
             if (input) editor.append(createReferenceChip(input, inputs, theme, openImagePreview));
         });
-    }, [inputs, referenceById, theme, tokens]);
+        lastEmittedRef.current = value;
+    }, [inputs, referenceById, theme, tokens, value]);
 
     const syncFromEditor = () => {
         const editor = editorRef.current;
         if (!editor) return;
         const next = serializeEditor(editor);
+        lastEmittedRef.current = next;
         onChange(next);
         syncMention();
+    };
+
+    const handleConfirmAutoMentions = (
+        analysis: AutoMentionAnalysis,
+        selectedNodeIdByKey: Record<string, string>,
+    ) => {
+        const orderedNodeIds: string[] = [];
+        for (const group of analysis.groups) {
+            const targetId =
+                selectedNodeIdByKey[group.mentionKey] ||
+                (group.candidates.length === 1 ? group.candidates[0].nodeId : "");
+            if (targetId && !orderedNodeIds.includes(targetId)) {
+                orderedNodeIds.push(targetId);
+            }
+        }
+        if (!orderedNodeIds.length) return;
+        onConnectReferences?.(nodeId, orderedNodeIds);
+        const replacementByNodeId = new Map(orderedNodeIds.map((id) => [id, `@[node:${id}]`]));
+        const nextValue = applyAutoMentionReplacements(
+            value,
+            analysis.spans,
+            selectedNodeIdByKey,
+            replacementByNodeId,
+        );
+        onChange(nextValue);
+        message.success(`已自动引用并连线 ${orderedNodeIds.length} 个画布素材`);
     };
 
     const syncMention = () => {
@@ -129,7 +163,9 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
             placeCaretAtEnd(editor);
         }
         closeMention();
-        onChange(serializeEditor(editor));
+        const next = serializeEditor(editor);
+        lastEmittedRef.current = next;
+        onChange(next);
     };
 
     const stopCanvasInteraction = (event: PointerEvent | MouseEvent) => event.stopPropagation();
@@ -228,6 +264,14 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                 />
                 {mention && candidates.length ? <MentionMenu inputs={candidates} allInputs={inputs} activeIndex={Math.min(activeIndex, candidates.length - 1)} keyboardPreview={keyboardPreview} theme={theme} onActiveIndexChange={setActiveIndex} onSelect={insertReference} /> : null}
             </div>
+            <CanvasAutoMentionBar
+                prompt={value}
+                currentNodeId={nodeId}
+                nodes={nodes}
+                connectedNodes={connectedNodes}
+                onConfirm={handleConfirmAutoMentions}
+                compact
+            />
             <CanvasHoverMediaPreview item={mention || imagePreview ? null : chipHover?.item ?? null} anchorRect={chipHover?.rect ?? null} placement="above" />
             {imagePreview ? <Image src={imagePreview} alt={t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: imagePreview, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
         </div>

@@ -21,6 +21,7 @@ import {
     generateDramaStoryboard,
     getDramaProject,
     getDramaVault,
+    normalizeDramaShotUnitTarget,
     regenerateDramaShotPrompt,
     runDramaQueue,
     saveDramaVault,
@@ -291,6 +292,7 @@ export default function DramaEpisodePage() {
             message.warning("请先在步骤 1 填写剧本内容");
             return;
         }
+        const shotUnitTarget = normalizeDramaShotUnitTarget(ep.settings.shotUnitTarget);
         setSplittingShots(true);
         setBatchKind("split");
         try {
@@ -303,14 +305,14 @@ export default function DramaEpisodePage() {
                 roles: ep.roles,
                 scenes: ep.scenes,
                 items: ep.items,
-                defaultDuration: ep.settings.videoSeconds,
+                shotUnitTarget,
                 model: ep.settings.textModel,
             });
             updateEpisode({
                 shots,
                 ...(moveToStep3 ? { step: 3 } : {}),
             });
-            message.success(`已拆解出 ${shots.length} 个分镜`);
+            message.success(`已按 ${shotUnitTarget}s 节奏拆解出 ${shots.length} 个分镜`);
         } catch (err) {
             message.error(err instanceof Error ? err.message : "拆解分镜失败");
         } finally {
@@ -350,6 +352,7 @@ export default function DramaEpisodePage() {
                 roles: ep.roles,
                 scenes: ep.scenes,
                 items: ep.items,
+                shotUnitTarget: normalizeDramaShotUnitTarget(ep.settings.shotUnitTarget),
                 model: ep.settings.textModel,
             });
             updateEpisode((prevEp) => ({
@@ -761,6 +764,8 @@ export default function DramaEpisodePage() {
                 open={styleModalOpen}
                 selectedStyleId={episode.styleId}
                 customStyles={vault.customStyles}
+                config={config}
+                imageModel={episode.settings.imageModel}
                 onCancel={() => setStyleModalOpen(false)}
                 onSelect={(style: DramaStylePreset) =>
                     updateEpisode({
@@ -773,6 +778,12 @@ export default function DramaEpisodePage() {
                     void persistVault({
                         ...vault,
                         customStyles: [style, ...vault.customStyles],
+                    })
+                }
+                onUpdateCustom={(updated) =>
+                    void persistVault({
+                        ...vault,
+                        customStyles: vault.customStyles.map((item) => (item.id === updated.id ? updated : item)),
                     })
                 }
                 onDeleteCustom={(id) =>

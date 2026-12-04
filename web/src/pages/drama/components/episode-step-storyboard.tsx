@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Input, Modal, Popconfirm, Popover, Select, Tabs, Tag } from "antd";
+import { Button, Input, Modal, Popconfirm, Popover, Select, Tabs, Tag, Tooltip } from "antd";
 import {
     Check,
     ChevronDown,
@@ -46,6 +46,8 @@ import { ShotPromptEditor } from "@/pages/copy/components/shot-prompt-editor";
 import {
     buildDramaVideoPrompt,
     createEmptyShot,
+    normalizeDramaShotUnitTarget,
+    patchDramaShotUnitTarget,
     resolveDramaShotRefs,
     resolveEpisodeAssetsByName,
 } from "@/services/api/drama";
@@ -133,6 +135,10 @@ export function EpisodeStepStoryboard({
 
     const shots = episode.shots || [];
     const batchDisabled = Boolean(batchKind);
+    const shotUnitTarget = normalizeDramaShotUnitTarget(episode.settings.shotUnitTarget);
+    const handleSelectShotUnit = (sec: 15 | 30) => {
+        onUpdateSettings(patchDramaShotUnitTarget(episode.settings, sec));
+    };
 
     useEffect(() => {
         if (!shots.length) {
@@ -146,13 +152,17 @@ export function EpisodeStepStoryboard({
 
     const itemImages = useMemo(() => {
         const map: Record<string, CopyMedia> = {};
-        for (const item of [...episode.roles, ...episode.scenes, ...episode.items]) {
-            if (item.image?.url || item.image?.storageKey) {
-                map[item.id] = { url: item.image.url, storageKey: item.image.storageKey };
+        const collect = (list: DramaAsset[]) => {
+            for (const item of list) {
+                if (item.image?.url || item.image?.storageKey) {
+                    map[item.id] = { url: item.image.url, storageKey: item.image.storageKey };
+                }
             }
-        }
+        };
+        collect([...projectLibrary.roles, ...projectLibrary.scenes, ...projectLibrary.items]);
+        collect([...episode.roles, ...episode.scenes, ...episode.items]);
         return map;
-    }, [episode.roles, episode.scenes, episode.items]);
+    }, [episode.roles, episode.scenes, episode.items, projectLibrary.roles, projectLibrary.scenes, projectLibrary.items]);
 
     const itemStatus = useMemo(() => {
         const map: Record<string, string> = {};
@@ -162,7 +172,21 @@ export function EpisodeStepStoryboard({
         return map;
     }, [assetRunning]);
 
-    const allAssetsByName = useMemo(() => resolveEpisodeAssetsByName(episode), [episode]);
+    const allAssetsByName = useMemo(() => {
+        const map = resolveEpisodeAssetsByName(episode);
+        const appendLibrary = (list: DramaAsset[], kind: "role" | "scene" | "item", section: DramaAssetSection) => {
+            for (const item of list) {
+                const name = item.name.trim();
+                if (name && !map.has(name)) {
+                    map.set(name, { id: item.id, name, description: item.description, kind, section });
+                }
+            }
+        };
+        appendLibrary(projectLibrary.roles, "role", "roles");
+        appendLibrary(projectLibrary.scenes, "scene", "scenes");
+        appendLibrary(projectLibrary.items, "item", "items");
+        return map;
+    }, [episode, projectLibrary]);
     const allAssetNames = useMemo(() => Array.from(allAssetsByName.keys()), [allAssetsByName]);
 
     const videoDoneCount = shots.filter((s) => Boolean(s.video?.url)).length;
@@ -173,36 +197,63 @@ export function EpisodeStepStoryboard({
     };
 
     const updateShot = (id: string, patch: Partial<DramaShot>) => {
-        updateShots((prev) =>
-            prev.map((shot) => {
-                if (shot.id !== id) return shot;
-                const next = { ...shot, ...patch };
-                if (typeof patch.videoPrompt === "string") {
-                    const mentioned = splitPromptAssetTokens(patch.videoPrompt, allAssetNames)
-                        .filter((t): t is { type: "mention"; name: string; raw: string } => t.type === "mention")
-                        .map((t) => t.name);
-                    const mergeSection = (list: string[], candidates: DramaAsset[]) => {
-                        const allowed = new Set(candidates.map((c) => c.name));
-                        const set = new Set(list || []);
-                        for (const n of mentioned) {
-                            if (allowed.has(n)) set.add(n);
-                        }
-                        return Array.from(set);
-                    };
-                    return {
-                        ...next,
-                        roles: mergeSection(next.roles, episode.roles),
-                        scenes: mergeSection(next.scenes, episode.scenes),
-                        items: mergeSection(next.items, episode.items),
-                    };
+        if (typeof patch.videoPrompt !== "string") {
+            updateShots((prev) => prev.map((shot) => (shot.id === id ? { ...shot, ...patch } : shot)));
+            return;
+        }
+
+        const mentioned = splitPromptAssetTokens(patch.videoPrompt, allAssetNames)
+            .filter((t): t is { type: "mention"; name: string; raw: string } => t.type === "mention")
+            .map((t) => t.name);
+
+        const allEpisodeNames = new Set([...episode.roles, ...episode.scenes, ...episode.items].map((a) => a.name));
+        const extraSections: Partial<Pick<DramaEpisode, DramaAssetSection>> = {};
+        const addedBySection: Record<DramaAssetSection, DramaAsset[]> = {
+            roles: [...episode.roles],
+            scenes: [...episode.scenes],
+            items: [...episode.items],
+        };
+
+        for (const sec of ["roles", "scenes", "items"] as const) {
+            for (const name of mentioned) {
+                if (allEpisodeNames.has(name)) continue;
+                const libAsset = (projectLibrary[sec] || []).find((a) => a.name.trim() === name);
+                if (libAsset) {
+                    addedBySection[sec].push({ ...libAsset, name, sourceId: libAsset.id });
+                    allEpisodeNames.add(name);
+                    extraSections[sec] = addedBySection[sec];
                 }
-                return next;
-            }),
-        );
+            }
+        }
+
+        const mergeSection = (list: string[], candidates: DramaAsset[]) => {
+            const allowed = new Set(candidates.map((c) => c.name));
+            const set = new Set(list || []);
+            for (const n of mentioned) {
+                if (allowed.has(n)) set.add(n);
+            }
+            return Array.from(set);
+        };
+
+        const nextShots = shots.map((shot) => {
+            if (shot.id !== id) return shot;
+            const next = { ...shot, ...patch };
+            return {
+                ...next,
+                roles: mergeSection(next.roles, addedBySection.roles),
+                scenes: mergeSection(next.scenes, addedBySection.scenes),
+                items: mergeSection(next.items, addedBySection.items),
+            };
+        });
+
+        onUpdateEpisode({
+            ...extraSections,
+            shots: nextShots,
+        });
     };
 
     const insertShotAt = (index: number) => {
-        const created = createEmptyShot();
+        const created = createEmptyShot(String(shotUnitTarget));
         const next = [...shots];
         next.splice(index, 0, created);
         onUpdateEpisode({ shots: next });
@@ -575,13 +626,18 @@ export function EpisodeStepStoryboard({
     };
 
     const renderPromptPanel = (shot: DramaShot, index: number) => {
-        const { refs, audios, bindings, boundAssets } = resolveDramaShotRefs(shot, episode, config);
+        const { refs, audios, bindings, boundAssets, maxImages } = resolveDramaShotRefs(shot, episode, config);
         const promptMode = promptTabByShot[shot.id] || "video";
         const isRegenerating = Boolean(promptRunning[shot.id]);
+        const boundWithImageCount = boundAssets.filter((b) => Boolean(b.asset.image?.url)).length + (shot.storyboardImage?.url ? 1 : 0);
+        const isTruncated = boundWithImageCount > maxImages;
 
         const refSummaryContent = (
-            <div className="w-56 space-y-1.5 text-xs">
-                <div className="font-medium text-stone-700 dark:text-stone-200">实际上传参考图顺序</div>
+            <div className="w-60 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2 font-medium text-stone-700 dark:text-stone-200">
+                    <span>实际上传参考图顺序</span>
+                    <span className="text-[10px] font-normal text-stone-400">上限 {maxImages} 张</span>
+                </div>
                 {bindings.map((b) => (
                     <div key={`${b.index}-${b.name}`} className="flex items-center gap-1.5 text-[11px] text-stone-600 dark:text-stone-300">
                         <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold dark:bg-stone-800">
@@ -590,6 +646,11 @@ export function EpisodeStepStoryboard({
                         <span className="truncate">{b.kind === "storyboard" ? b.name : `@${b.name}`}</span>
                     </div>
                 ))}
+                {isTruncated ? (
+                    <div className="border-t border-stone-200/70 pt-1 text-[10px] text-amber-600 dark:border-stone-700 dark:text-amber-400">
+                        共 {boundWithImageCount} 张有图资产，超出模型上限 {maxImages} 张的部分未传入（正文 @ 引用优先分配）。
+                    </div>
+                ) : null}
             </div>
         );
 
@@ -626,9 +687,16 @@ export function EpisodeStepStoryboard({
 
                         {refs.length > 0 ? (
                             <Popover content={refSummaryContent} trigger="hover" placement="top">
-                                <span className="inline-flex cursor-help items-center gap-1 rounded-full border border-emerald-300/70 bg-emerald-50/80 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-950/40 dark:text-emerald-300">
+                                <span
+                                    className={cn(
+                                        "inline-flex cursor-help items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                                        isTruncated
+                                            ? "border-amber-300/80 bg-amber-50/80 text-amber-700 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-300"
+                                            : "border-emerald-300/70 bg-emerald-50/80 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-950/40 dark:text-emerald-300",
+                                    )}
+                                >
                                     <ImageIcon className="size-2.5" />
-                                    参考图 {refs.length} 张{audios.length ? ` · 音频 ${audios.length}` : ""}
+                                    参考图 {refs.length} 张{isTruncated ? ` / 上限${maxImages}` : ""}{audios.length ? ` · 音频 ${audios.length}` : ""}
                                 </span>
                             </Popover>
                         ) : (
@@ -662,11 +730,13 @@ export function EpisodeStepStoryboard({
                     <ShotPromptEditor
                         value={shot.videoPrompt || ""}
                         placeholder="点击编辑视频描述词，支持使用 @角色名 / @场景名 / @物品名 引用资产"
+                        modalTitle={`分镜 ${index + 1} · 视频描述词`}
                         assets={boundAssets}
                         allAssetsByName={allAssetsByName}
                         itemImages={itemImages}
                         itemStatus={itemStatus}
                         bindings={bindings}
+                        maxRefs={maxImages}
                         copyTitle="复制完整提示词"
                         onChange={(next) => updateShot(shot.id, { videoPrompt: next })}
                         onCopy={() => copyText(buildDramaVideoPrompt(shot, episode, bindings))}
@@ -808,9 +878,35 @@ export function EpisodeStepStoryboard({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                        <Tooltip title="单条分镜目标时长：15s 约 10~15 秒/条，30s 约 20~30 秒/条（将连续镜头合并，减少条数）">
+                            <div className="flex h-8 items-center gap-1 rounded-xl border border-stone-200/70 bg-stone-50/60 pl-2.5 pr-1 dark:border-stone-800 dark:bg-stone-900/40">
+                                <span className="text-[11px] text-stone-400">分镜时长</span>
+                                <span className="mx-1 h-3.5 w-px bg-stone-200 dark:bg-stone-700" />
+                                {([15, 30] as const).map((sec) => {
+                                    const active = shotUnitTarget === sec;
+                                    return (
+                                        <button
+                                            key={sec}
+                                            type="button"
+                                            disabled={batchDisabled}
+                                            aria-pressed={active}
+                                            onClick={() => handleSelectShotUnit(sec)}
+                                            className={cn(
+                                                "cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40",
+                                                active
+                                                    ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                                                    : "text-stone-500 hover:bg-stone-200/60 dark:text-stone-400 dark:hover:bg-stone-800",
+                                            )}
+                                        >
+                                            {sec}s
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </Tooltip>
                         {shots.length ? (
                             <Popconfirm
-                                title="重新按剧本 AI 拆解将覆盖当前分镜列表，确定继续？"
+                                title={`将按单条约 ${shotUnitTarget}s 重新拆解剧本并覆盖当前分镜列表，确定继续？`}
                                 okText="重新拆解"
                                 cancelText="取消"
                                 onConfirm={onSplitStoryboard}
@@ -879,6 +975,35 @@ export function EpisodeStepStoryboard({
                         <p className="max-w-md text-xs text-stone-400 dark:text-stone-500">
                             可点击「AI 一键拆解分镜」根据剧本与已定角色/场景自动生成分镜，或手动添加空白分镜。
                         </p>
+                        <div className="grid w-full max-w-md grid-cols-2 gap-2.5">
+                            {([
+                                [15, "每条约 10~15 秒，适合常规短剧"],
+                                [30, "每条约 20~30 秒，多镜头合并少条数"],
+                            ] as const).map(([sec, hint]) => {
+                                const active = shotUnitTarget === sec;
+                                return (
+                                    <button
+                                        key={sec}
+                                        type="button"
+                                        disabled={batchDisabled}
+                                        aria-pressed={active}
+                                        onClick={() => handleSelectShotUnit(sec)}
+                                        className={cn(
+                                            "flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border px-3 py-2.5 text-center transition",
+                                            active
+                                                ? "border-amber-500/80 bg-amber-500/10 text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300"
+                                                : "border-stone-200/80 bg-stone-50/50 text-stone-700 hover:border-stone-300 dark:border-stone-800 dark:bg-stone-900/40 dark:text-stone-300 dark:hover:border-stone-700",
+                                        )}
+                                    >
+                                        <span className="flex items-center gap-1 text-base font-semibold leading-none tabular-nums">
+                                            {active ? <Check className="size-3.5" /> : null}
+                                            <span>{sec}s</span>
+                                        </span>
+                                        <span className="text-[11px] opacity-75">{hint}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
                         <div className="flex flex-wrap gap-2">
                             <Button type="primary" icon={<Wand2 className="size-3.5" />} loading={batchKind === "split"} onClick={onSplitStoryboard}>
                                 AI 一键拆解分镜
@@ -930,7 +1055,14 @@ export function EpisodeStepStoryboard({
                                     </div>
 
                                     <div className="border-b border-stone-200/70 p-3 dark:border-stone-800 lg:border-b-0 lg:border-r">
-                                        <div className="mb-1.5 text-[11px] font-medium text-stone-500 dark:text-stone-400">文案</div>
+                                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                                            <span className="text-[11px] font-medium text-stone-500 dark:text-stone-400">文案</span>
+                                            {shot.durationSeconds ? (
+                                                <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] tabular-nums text-stone-500 dark:bg-stone-800 dark:text-stone-400">
+                                                    约 {shot.durationSeconds}s
+                                                </span>
+                                            ) : null}
+                                        </div>
                                         <Input.TextArea
                                             value={shot.scriptText}
                                             autoSize={{ minRows: 7, maxRows: 16 }}
@@ -986,6 +1118,11 @@ export function EpisodeStepStoryboard({
                                     <span className="rounded-lg bg-stone-100 px-3 py-1 text-xs font-semibold tabular-nums text-stone-800 dark:bg-stone-800 dark:text-stone-100">
                                         分镜 {focusIndex + 1} / {shots.length}
                                     </span>
+                                    {activeShot.durationSeconds ? (
+                                        <span className="rounded bg-stone-100 px-2 py-1 text-[11px] tabular-nums text-stone-500 dark:bg-stone-800 dark:text-stone-400">
+                                            约 {activeShot.durationSeconds}s
+                                        </span>
+                                    ) : null}
                                     <Button
                                         size="small"
                                         icon={<ChevronRight className="size-3.5" />}

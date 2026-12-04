@@ -273,6 +273,7 @@ export function ShotTable(props: ShotTableProps) {
                                         <ShotPromptEditor
                                             value={shot.videoPrompt || ""}
                                             placeholder={t("copyVideo.videoPromptPlaceholder")}
+                                            modalTitle={`#${index + 1} · ${t("copyVideo.expandEditorTitle")}`}
                                             assets={resolvedRefs.boundAssets}
                                             allAssetsByName={allAssetsByName}
                                             itemImages={itemImages}

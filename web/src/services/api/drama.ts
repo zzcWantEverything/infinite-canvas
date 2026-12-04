@@ -3,10 +3,11 @@ import { nanoid } from "nanoid";
 
 import {
     createCopyGenSettings,
+    preferredImageModel,
     resolveEffectiveShotVideoParams,
     type ShotOverride,
 } from "@/components/copy/copy-settings-panel";
-import { characterStyleOf, itemImagePrompt } from "@/config/character-styles";
+import { characterStyleOf, itemImagePrompt, NO_TEXT_RULE } from "@/config/character-styles";
 import {
     chineseEpisodeTitle,
     DEFAULT_DRAMA_STYLE,
@@ -14,7 +15,7 @@ import {
     dramaSceneImagePrompt,
     dramaShotGridPrompt,
 } from "@/config/drama-styles";
-import { videoModelCapability } from "@/config/video-models";
+import { clampSecondsToModel, videoModelCapability } from "@/config/video-models";
 import { computeMediaSize } from "@/lib/media-size";
 import { awaitCloudUploads, serializeDoc } from "@/services/canvas-cloud";
 import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
@@ -54,6 +55,7 @@ import type {
     DramaProjectSummary,
     DramaSceneStyleId,
     DramaShot,
+    DramaShotUnitTarget,
 } from "@/types/drama";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio } from "@/types/media";
@@ -97,6 +99,21 @@ export function resolveDefaultDramaTextModel(config: AiConfig): string {
     return "gpt-6-sol";
 }
 
+export function normalizeDramaShotUnitTarget(value: unknown): DramaShotUnitTarget {
+    return Number(value) === 30 ? 30 : 15;
+}
+
+export function patchDramaShotUnitTarget(
+    settings: DramaGenSettings,
+    target: DramaShotUnitTarget,
+): Partial<DramaGenSettings> {
+    const patch: Partial<DramaGenSettings> = { shotUnitTarget: target };
+    if (settings.videoSeconds && settings.videoSeconds !== "auto") {
+        patch.videoSeconds = clampSecondsToModel(settings.videoModel, String(target));
+    }
+    return patch;
+}
+
 export function createDefaultDramaSettings(config: AiConfig): DramaGenSettings {
     const base = createCopyGenSettings(config);
     return {
@@ -104,11 +121,12 @@ export function createDefaultDramaSettings(config: AiConfig): DramaGenSettings {
         imageRatio: "9:16",
         videoRatio: "9:16",
         videoResolution: "480",
-        videoSeconds: "10",
+        videoSeconds: "auto",
         sceneStyle: "single",
         showRoleName: true,
         gridLayout: "grid4",
         textModel: resolveDefaultDramaTextModel(config),
+        shotUnitTarget: 15,
     };
 }
 
@@ -134,7 +152,8 @@ export function createEmptyEpisode(index: number, settings: DramaGenSettings): D
     };
 }
 
-export function createEmptyShot(): DramaShot {
+export function createEmptyShot(defaultDuration?: string): DramaShot {
+    const cleanedDuration = String(defaultDuration ?? "").replace(/[^0-9]/g, "");
     return {
         id: `shot-${nanoid(8)}`,
         scriptText: "",
@@ -143,6 +162,7 @@ export function createEmptyShot(): DramaShot {
         roles: [],
         scenes: [],
         items: [],
+        ...(cleanedDuration ? { durationSeconds: cleanedDuration } : {}),
     };
 }
 
@@ -218,6 +238,9 @@ export function stripVaultDocMediaUrls(doc: DramaGlobalVaultDoc): DramaGlobalVau
         roles: (doc.roles || []).map(stripAssetUrls),
         scenes: (doc.scenes || []).map(stripAssetUrls),
         items: (doc.items || []).map(stripAssetUrls),
+        customStyles: (doc.customStyles || []).map((style) =>
+            style.coverStorageKey ? { ...style, coverImage: "" } : style,
+        ),
     };
 }
 
@@ -279,7 +302,12 @@ async function hydrateShot(shot: DramaShot): Promise<DramaShot> {
 
 export async function hydrateProjectDoc(rawDoc: Partial<DramaProjectDoc> | null | undefined, config: AiConfig): Promise<DramaProjectDoc> {
     const defaults = createDefaultDramaSettings(config);
-    const settings: DramaGenSettings = { ...defaults, ...(rawDoc?.settings || {}) };
+    const rawSettings = (rawDoc?.settings || {}) as Partial<DramaGenSettings>;
+    const settings: DramaGenSettings = {
+        ...defaults,
+        ...rawSettings,
+        shotUnitTarget: normalizeDramaShotUnitTarget(rawSettings.shotUnitTarget),
+    };
     const rawEpisodes = Array.isArray(rawDoc?.episodes) && rawDoc.episodes.length ? rawDoc.episodes : [];
     const [libRoles, libScenes, libItems, episodes] = await Promise.all([
         hydrateAssets(rawDoc?.library?.roles),
@@ -293,10 +321,15 @@ export async function hydrateProjectDoc(rawDoc: Partial<DramaProjectDoc> | null 
                     hydrateAssets(ep.items),
                     Promise.all((ep.shots || []).map(hydrateShot)),
                 ]);
+                const rawEpSettings = (ep.settings || {}) as Partial<DramaGenSettings>;
                 return {
                     ...createEmptyEpisode(ep.index || idx + 1, settings),
                     ...ep,
-                    settings: { ...settings, ...(ep.settings || {}) },
+                    settings: {
+                        ...settings,
+                        ...rawEpSettings,
+                        shotUnitTarget: normalizeDramaShotUnitTarget(rawEpSettings.shotUnitTarget ?? settings.shotUnitTarget),
+                    },
                     roles,
                     scenes,
                     items,
@@ -314,17 +347,25 @@ export async function hydrateProjectDoc(rawDoc: Partial<DramaProjectDoc> | null 
 }
 
 export async function hydrateVaultDoc(rawDoc: Partial<DramaGlobalVaultDoc> | null | undefined): Promise<DramaGlobalVaultDoc> {
-    const [roles, scenes, items] = await Promise.all([
+    const rawCustom = Array.isArray(rawDoc?.customStyles) ? rawDoc.customStyles : [];
+    const [roles, scenes, items, customStyles] = await Promise.all([
         hydrateAssets(rawDoc?.roles),
         hydrateAssets(rawDoc?.scenes),
         hydrateAssets(rawDoc?.items),
+        Promise.all(
+            rawCustom.map(async (style) => {
+                if (!style.coverStorageKey) return style;
+                const coverImage = await resolveMediaUrl(style.coverStorageKey, style.coverImage || "").catch(() => "");
+                return { ...style, coverImage };
+            }),
+        ),
     ]);
     return {
         version: 1,
         roles,
         scenes,
         items,
-        customStyles: Array.isArray(rawDoc?.customStyles) ? rawDoc.customStyles : [],
+        customStyles,
     };
 }
 
@@ -592,7 +633,7 @@ export async function generateDramaStoryboard(input: {
     roles: DramaAsset[];
     scenes: DramaAsset[];
     items: DramaAsset[];
-    defaultDuration: string;
+    shotUnitTarget: DramaShotUnitTarget;
     model: string;
     signal?: AbortSignal;
 }): Promise<DramaShot[]> {
@@ -602,13 +643,28 @@ export async function generateDramaStoryboard(input: {
         throw new Error(`剧本字数超出 ${DRAMA_SCRIPT_MAX_CHARS} 字上限`);
     }
 
-    const dur = Number(input.defaultDuration) > 0 ? Number(input.defaultDuration) : 10;
+    const target = normalizeDramaShotUnitTarget(input.shotUnitTarget);
+    const pacingRule =
+        target === 30
+            ? `本片指定【30s 长分镜单元】模式：每条分镜对应一次 20~30 秒的视频生成出片单位（单条上限 30 秒，禁止拆成大量 5~12 秒的碎分镜）。请将同一场戏或连续情节中的多次切镜、正反打、连续对白与动作合并放进同一条 20~30 秒分镜单元内，并在 videoPrompt 内按时间轴拆成 3~5 个首尾相接的连贯节拍（如「｜镜头1（0-6秒）｜…｜镜头2（6-14秒）｜…｜镜头3（14-22秒）｜…｜镜头4（22-30秒）｜…」）；仅在跨场景切换或重大剧情情绪转折处开启下一条分镜，末尾余段可 10~30 秒。`
+            : `本片指定【15s 标准分镜单元】模式：每条分镜对应一次 10~15 秒的视频生成出片单位（单条上限 15 秒，尽量避免 5 秒以内的碎分镜）。在 videoPrompt 内按时间轴拆成 2~3 个首尾相接的连贯节拍（如「｜镜头1（0-5秒）｜…｜镜头2（5-10秒）｜…｜镜头3（10-15秒）｜…」）；末尾余段可 5~15 秒。`;
+    const durationHint =
+        target === 30
+            ? `durationSeconds：建议秒数（字符串，输出 20~30 之间的整数，如 "28" 或 "30"，必须等于该条分镜内各节拍时长总和）。`
+            : `durationSeconds：建议秒数（字符串，输出 10~15 之间的整数，如 "12" 或 "15"，必须等于该条分镜内各节拍时长总和）。`;
+    const exampleBeatTimeline =
+        target === 30
+            ? `｜镜头1（0-7秒）｜…｜镜头2（7-15秒）｜…｜镜头3（15-23秒）｜…｜镜头4（23-30秒）｜…`
+            : `｜镜头1（0-5秒）｜…｜镜头2（5-10秒）｜…｜镜头3（10-15秒）｜…`;
     const gridHint =
         input.mode === "multi_grid"
             ? `本片为「多宫格+多图参考」模式（布局：${input.gridLayout}），每个分镜必须同时生成高质量的 imagePrompt（纯画面分镜图描述词，含景别、构图与连续瞬间，不含底部字幕）。`
             : `imagePrompt 可写该镜首帧静态画面描述（120字内，不含字幕）。`;
 
-    const prompt = `你是一位经验丰富的短剧分镜导演与 AI 视频提示词专家。请将下方剧本拆解为可直接用于 AI 视频生成的分镜序列，每条分镜对应一次 ${Math.max(5, Math.min(15, dur))} 秒左右的视频生成单元。
+    const prompt = `你是一位经验丰富的短剧分镜导演与 AI 视频提示词专家。请将下方剧本拆解为可直接用于 AI 视频生成的分镜序列，严格遵守下方「单条分镜时长」与「节拍合并」口径。
+
+【单条分镜时长与节奏规则】
+${pacingRule}
 
 【已锁定资产表（正文一律用 @名称 引用，不得改名或凭空增删）】
 ${formatCastingForPrompt(input.roles, input.scenes, input.items)}
@@ -618,16 +674,16 @@ ${input.styleName}：${input.stylePrompt}
 
 【要求】
 1. 每条分镜输出：
-   - scriptText：分镜文案，结构化包含 [场景：...]、[开场站位]、[视频画面]、[尾帧画面]，完整保留对白与剧情动作。
+   - scriptText：分镜文案，结构化包含 [场景：...]、[开场站位]、[视频画面]、[尾帧画面]，完整保留该时段内的全部对白与剧情动作。
    - videoPrompt：可直接用于图生视频/多图参考生成的完整提示词，包含：
      [出镜角色-物品-场景]
      角色-声线绑定（用 @角色名 标明声线与情绪）
      【素材与场景状态】
-     ｜镜头1｜…｜镜头2｜…（按时间段写清景别、运镜、@角色 动作与台词、音效）
+     ${exampleBeatTimeline}（按时间段写清景别、运镜、@角色 动作与台词、音效，各节拍时长首尾相接、总和等于 durationSeconds）
      【表演】、【视觉风格】、无底部口播字幕。
    - ${gridHint}
    - roles / scenes / items：本镜涉及的资产 name 数组（必须与已锁定资产表一致）。
-   - durationSeconds：建议秒数（字符串，如 "${Math.max(5, Math.min(15, dur))}"）。
+   - ${durationHint}
 
 【剧本】
 ${scriptText}
@@ -637,12 +693,12 @@ ${scriptText}
   "shots": [
     {
       "scriptText": "[场景：...]\\n[开场站位]：...\\n[视频画面]：...\\n[尾帧画面]：...",
-      "videoPrompt": "[出镜角色-物品-场景]\\n人物：@角色A\\n场景：@场景A\\n...\\n无底部口播字幕",
+      "videoPrompt": "[出镜角色-物品-场景]\\n人物：@角色A\\n场景：@场景A\\n...\\n${exampleBeatTimeline}\\n无底部口播字幕",
       "imagePrompt": "纯画面首帧/多宫格分镜描述词",
       "roles": ["角色A"],
       "scenes": ["场景A"],
       "items": [],
-      "durationSeconds": "${Math.max(5, Math.min(15, dur))}"
+      "durationSeconds": "${target}"
     }
   ]
 }`;
@@ -657,7 +713,11 @@ ${scriptText}
             const scriptLine = String(rec.scriptText ?? "").trim();
             const videoPrompt = String(rec.videoPrompt ?? "").trim();
             if (!scriptLine && !videoPrompt) return null;
-            const durationSeconds = String(rec.durationSeconds ?? "").replace(/[^0-9]/g, "") || undefined;
+            const parsedDur = Number(String(rec.durationSeconds ?? "").replace(/[^0-9]/g, ""));
+            const durationSeconds =
+                Number.isFinite(parsedDur) && parsedDur > 0
+                    ? String(Math.min(target, Math.max(5, Math.round(parsedDur))))
+                    : String(target);
             return {
                 id: `shot-${nanoid(8)}`,
                 scriptText: scriptLine,
@@ -666,7 +726,7 @@ ${scriptText}
                 roles: asNames(rec.roles),
                 scenes: asNames(rec.scenes),
                 items: asNames(rec.items),
-                ...(durationSeconds ? { durationSeconds } : {}),
+                durationSeconds,
             };
         })
         .filter((s): s is DramaShot => Boolean(s));
@@ -688,9 +748,13 @@ export async function regenerateDramaShotPrompt(input: {
     roles: DramaAsset[];
     scenes: DramaAsset[];
     items: DramaAsset[];
+    shotUnitTarget: DramaShotUnitTarget;
     model: string;
     signal?: AbortSignal;
 }): Promise<{ videoPrompt: string; imagePrompt: string }> {
+    const target = normalizeDramaShotUnitTarget(input.shotUnitTarget);
+    const parsedShotDur = Number(String(input.shot.durationSeconds ?? "").replace(/[^0-9]/g, ""));
+    const targetSec = Number.isFinite(parsedShotDur) && parsedShotDur >= 5 ? Math.min(target, Math.round(parsedShotDur)) : target;
     const prompt = `你是短剧分镜提示词优化师。请根据当前分镜文案、上下文衔接与绑定资产，重写并优化第 ${input.shotIndex + 1}/${input.totalShots} 个分镜的 videoPrompt 与 imagePrompt。
 
 【已锁定资产表（必须用 @名称 引用）】
@@ -698,6 +762,7 @@ ${formatCastingForPrompt(input.roles, input.scenes, input.items)}
 
 【画面风格】${input.styleName}：${input.stylePrompt}
 【制作模式】${input.mode === "multi_grid" ? `多宫格分镜（${input.gridLayout}）` : "多图参考图生视频"}
+【目标分镜时长】约 ${targetSec} 秒（单条上限 ${target} 秒，请按 ${target === 30 ? "3~5 个首尾相接的连贯节拍覆盖 20~30 秒" : "2~3 个首尾相接的连贯节拍覆盖 10~15 秒"}编排时间轴，节拍时长总和等于目标时长）
 ${input.prevShot ? `【上一镜尾帧上下文】${input.prevShot.scriptText.slice(-300)}` : ""}
 【当前分镜文案】
 ${input.shot.scriptText || input.shot.videoPrompt || "暂无文案，请结合资产生成"}
@@ -808,6 +873,33 @@ export async function generateDramaAssetImage(
     return { url: uploaded.url, storageKey: uploaded.storageKey };
 }
 
+export async function generateDramaStyleCover(
+    config: AiConfig,
+    style: { name: string; prompt: string },
+    imageModel?: string,
+    signal?: AbortSignal,
+): Promise<DramaMedia> {
+    const chosenModel = imageModel?.trim() || preferredImageModel(config);
+    const effectiveConfig: AiConfig = {
+        ...config,
+        systemPrompt: "",
+        model: chosenModel,
+        imageModel: chosenModel,
+        size: computeMediaSize("1k", "16:9"),
+        count: "1",
+    };
+    const prompt = [
+        `短剧画面风格代表效果图，用于直观展示「${style.name.trim() || "自定义风格"}」的典型人物造型、场景环境、光线与色调质感。`,
+        `画面风格要求：${style.prompt.trim()}`,
+        `构图：16:9 横屏电影关键剧照构图，高审美，无黑边，不拼格。`,
+        NO_TEXT_RULE,
+    ].join("\n");
+    const results = await requestGeneration(effectiveConfig, prompt, { signal });
+    if (!results.length) throw new Error("风格效果图生成没有返回结果");
+    const uploaded = await uploadMediaFile(results[0].dataUrl, "image");
+    return { url: uploaded.url, storageKey: uploaded.storageKey };
+}
+
 export function resolveEpisodeAssetsByName(episode: DramaEpisode): Map<string, CopyResolvedAsset> {
     const map = new Map<string, CopyResolvedAsset>();
     for (const r of episode.roles) map.set(r.name, { id: r.id, name: r.name, description: r.description, kind: "role", section: "roles" });
@@ -837,7 +929,11 @@ export function resolveDramaShotBoundAssets(shot: DramaShot, episode: DramaEpiso
     collect(episode.roles, shot.roles, "role", "roles");
     collect(episode.scenes, shot.scenes, "scene", "scenes");
     collect(episode.items, shot.items, "item", "items");
-    return resolved;
+    // 正文里实际 @ 引用的资产优先排在前面，防止模型参考图数量受限时被仅挂载未写入正文的资产挤掉槽位
+    return [
+        ...resolved.filter((item) => mentioned.has(item.name)),
+        ...resolved.filter((item) => !mentioned.has(item.name)),
+    ];
 }
 
 export function resolveDramaShotRefs(
@@ -849,12 +945,13 @@ export function resolveDramaShotRefs(
     audios: ReferenceAudio[];
     bindings: ShotReferenceBinding[];
     boundAssets: Array<CopyResolvedAsset & { asset: DramaAsset }>;
+    maxImages: number;
 } {
     const effectiveModel = shot.override?.videoModel || episode.settings.videoModel;
     const cap = videoModelCapability(effectiveModel);
     const maxImages =
         cap?.maxImages && cap.maxImages > 0
-            ? Math.min(cap.maxImages, 9)
+            ? cap.maxImages
             : resolveModelRequestConfig({ ...config, model: effectiveModel, videoModel: effectiveModel }, effectiveModel).apiFormat === "gemini"
               ? 4
               : 1;
@@ -914,6 +1011,7 @@ export function resolveDramaShotRefs(
         audios,
         bindings,
         boundAssets,
+        maxImages,
     };
 }
 
