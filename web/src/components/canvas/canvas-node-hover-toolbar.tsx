@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, MessageSquare, Minus, Music2, Plus, RefreshCw, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
+import { Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, MessageSquare, Minus, Music2, Pencil, Plus, RefreshCw, Settings2, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -11,7 +11,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
 import type { CanvasNodeToolbarItem } from "@/types/canvas-plugin";
 import { ImageToolSettingsModal, type ImageToolbarSettingsTool } from "./canvas-image-toolbar-settings-modal";
-import { IMAGE_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuickToolIds, readImageQuickToolsConfig, type ImageQuickToolId } from "./canvas-image-toolbar-tools";
+import { IMAGE_QUICK_TOOLS_STORAGE_KEY, LEGACY_IMAGE_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuickToolIds, normalizeImageQuickToolIds, readImageQuickToolsConfig, type ImageQuickToolId } from "./canvas-image-toolbar-tools";
 
 type CanvasNodeHoverToolbarProps = {
     node: CanvasNodeData | null;
@@ -19,6 +19,7 @@ type CanvasNodeHoverToolbarProps = {
     onKeep: (nodeId: string) => void;
     onLeave: () => void;
     onInfo: (node: CanvasNodeData) => void;
+    onRename: (node: CanvasNodeData) => void;
     onDecreaseFont: (node: CanvasNodeData) => void;
     onIncreaseFont: (node: CanvasNodeData) => void;
     onToggleDialog: (node: CanvasNodeData) => void;
@@ -57,6 +58,7 @@ export function CanvasNodeHoverToolbar({
     onKeep,
     onLeave,
     onInfo,
+    onRename,
     onDecreaseFont,
     onIncreaseFont,
     onToggleDialog,
@@ -90,11 +92,24 @@ export function CanvasNodeHoverToolbar({
     useEffect(() => {
         try {
             const stored = window.localStorage.getItem(IMAGE_QUICK_TOOLS_STORAGE_KEY);
-            if (!stored) return;
-            const parsed = JSON.parse(stored) as unknown;
-            const config = readImageQuickToolsConfig(parsed);
-            setQuickImageToolIds(config.ids);
-            setShowImageToolLabels(config.showLabels);
+            if (stored) {
+                const parsed = JSON.parse(stored) as unknown;
+                const config = readImageQuickToolsConfig(parsed);
+                setQuickImageToolIds(config.ids);
+                setShowImageToolLabels(config.showLabels);
+                return;
+            }
+            const legacyStored = window.localStorage.getItem(LEGACY_IMAGE_QUICK_TOOLS_STORAGE_KEY);
+            if (!legacyStored) return;
+            const parsedLegacy = JSON.parse(legacyStored) as unknown;
+            const legacyConfig = readImageQuickToolsConfig(parsedLegacy);
+            const migratedConfig = {
+                ids: normalizeImageQuickToolIds([...legacyConfig.ids, "rename"]),
+                showLabels: legacyConfig.showLabels,
+            };
+            setQuickImageToolIds(migratedConfig.ids);
+            setShowImageToolLabels(migratedConfig.showLabels);
+            window.localStorage.setItem(IMAGE_QUICK_TOOLS_STORAGE_KEY, JSON.stringify(migratedConfig));
         } catch {
             window.localStorage.removeItem(IMAGE_QUICK_TOOLS_STORAGE_KEY);
         }
@@ -107,8 +122,10 @@ export function CanvasNodeHoverToolbar({
     if (!node) return null;
 
     const activeNode = node;
+    const isGroup = node.type === CanvasNodeType.Group;
     const left = viewport.x + (node.position.x + node.width / 2) * viewport.k;
-    const top = viewport.y + node.position.y * viewport.k - 14;
+    // Non-group nodes place their title above the box at top-[-28px] (scaled by viewport.k); keep toolbar clear of it.
+    const top = isGroup ? viewport.y + node.position.y * viewport.k - 14 : viewport.y + node.position.y * viewport.k - Math.max(24, Math.ceil(28 * viewport.k) + 10);
     const isImage = node.type === CanvasNodeType.Image;
     const isVideo = node.type === CanvasNodeType.Video;
     const isAudio = node.type === CanvasNodeType.Audio;
@@ -139,6 +156,7 @@ export function CanvasNodeHoverToolbar({
 
     const baseToolbarTools: ToolbarTool[] = [
         { id: "info", title: t("canvas.nodeToolbar.infoTitle"), label: t("canvas.nodeToolbar.info"), icon: <Info className="size-4" />, onClick: () => onInfo(node) },
+        { id: "rename", title: t("canvas.nodeToolbar.renameTitle"), label: t("canvas.nodeToolbar.rename"), icon: <Pencil className="size-4" />, onClick: () => onRename(node) },
         ...(node.type === CanvasNodeType.Group && onUngroup ? [{ id: "ungroup", title: t("canvas.nodeToolbar.ungroupTitle"), label: t("canvas.nodeToolbar.ungroup"), icon: <Ungroup className="size-4" />, onClick: () => onUngroup(node) }] : []),
         { id: "delete", title: t("canvas.nodeToolbar.removeTitle"), label: t("common.delete"), icon: <Trash2 className="size-4" />, onClick: () => onDelete(node), danger: true },
     ];

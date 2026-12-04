@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, Clock3, Copy, Download, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
+import { ChevronRight, Clock3, Copy, Download, Group, Image as ImageIcon, Music2, Pencil, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
@@ -51,6 +51,9 @@ type CanvasNodeProps = {
     groupChildCount?: number;
     isGroupDropTarget?: boolean;
     batchExpanded?: boolean;
+    isRenaming?: boolean;
+    onRenameStart?: (nodeId: string) => void;
+    onRenameEnd?: (nodeId: string) => void;
     onMouseDown: (event: React.MouseEvent, nodeId: string) => void;
     onSelectCapture?: (event: React.MouseEvent, nodeId: string) => void;
     onHoverStart: (nodeId: string) => void;
@@ -97,6 +100,15 @@ type NodeContentRendererProps = {
     onDeleteBatchImage?: (imageId: string) => void;
     onViewBatchImage?: (imageId: string) => void;
     groupChildCount: number;
+    isEditingTitle: boolean;
+    titleDraft: string;
+    titleInputRef: React.RefObject<HTMLInputElement | null>;
+    isActiveOrHovered: boolean;
+    canRename: boolean;
+    onTitleDraftChange: (value: string) => void;
+    onStartTitleEdit: () => void;
+    onFinishTitleEdit: () => void;
+    onCancelTitleEdit: () => void;
 };
 
 export const CanvasNode = React.memo(function CanvasNode({
@@ -117,6 +129,9 @@ export const CanvasNode = React.memo(function CanvasNode({
     groupChildCount = 0,
     isGroupDropTarget = false,
     batchExpanded = false,
+    isRenaming = false,
+    onRenameStart,
+    onRenameEnd,
     onMouseDown,
     onSelectCapture,
     onHoverStart,
@@ -146,6 +161,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     const [isEditingContent, setIsEditingContent] = useState(false);
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState(data.title || "");
+    const isEditingTitleRef = useRef(false);
+    const prevIsRenamingRef = useRef(Boolean(isRenaming));
     const hasImageContent = data.type === CanvasNodeType.Image && Boolean(data.metadata?.content);
     const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content);
     // 只有模型生成的视频才有失效风险：上传/拖进来的视频是用户自己的文件，提示「尽快下载」纯属噪音。
@@ -185,18 +202,57 @@ export const CanvasNode = React.memo(function CanvasNode({
         setTitleDraft(data.title || "");
     }, [data.title]);
 
+    const startTitleEditing = useCallback(() => {
+        if (referenceSelectionState) return;
+        setTitleDraft(data.title || "");
+        isEditingTitleRef.current = true;
+        setIsEditingTitle(true);
+        onRenameStart?.(data.id);
+    }, [data.id, data.title, onRenameStart, referenceSelectionState]);
+
+    const cancelTitleEditing = useCallback(() => {
+        isEditingTitleRef.current = false;
+        setTitleDraft(data.title || "");
+        setIsEditingTitle(false);
+        onRenameEnd?.(data.id);
+    }, [data.id, data.title, onRenameEnd]);
+
+    useEffect(() => {
+        const wasRenaming = prevIsRenamingRef.current;
+        prevIsRenamingRef.current = Boolean(isRenaming);
+        if (isRenaming && !wasRenaming && !referenceSelectionState) {
+            setTitleDraft(data.title || "");
+            isEditingTitleRef.current = true;
+            setIsEditingTitle(true);
+        } else if (!isRenaming && wasRenaming) {
+            isEditingTitleRef.current = false;
+            setIsEditingTitle(false);
+        }
+    }, [data.title, isRenaming, referenceSelectionState]);
+
     useEffect(() => {
         if (!isEditingTitle) return;
-        titleInputRef.current?.focus();
-        titleInputRef.current?.select();
+        const focusAndSelect = () => {
+            titleInputRef.current?.focus();
+            titleInputRef.current?.select();
+        };
+        focusAndSelect();
+        const frame = window.requestAnimationFrame(() => {
+            if (document.activeElement !== titleInputRef.current) focusAndSelect();
+        });
+        return () => window.cancelAnimationFrame(frame);
     }, [isEditingTitle]);
 
     const finishTitleEditing = useCallback(() => {
-        const title = titleDraft.trim() || data.title || t("canvas.node.untitled");
+        if (!isEditingTitleRef.current) return;
+        isEditingTitleRef.current = false;
+        const fallback = isGroup ? t("canvas.node.group") : t("canvas.node.untitled");
+        const title = titleDraft.trim() || data.title || fallback;
         setTitleDraft(title);
         setIsEditingTitle(false);
+        onRenameEnd?.(data.id);
         if (title !== data.title) onTitleChange(data.id, title);
-    }, [data.id, data.title, onTitleChange, t, titleDraft]);
+    }, [data.id, data.title, isGroup, onRenameEnd, onTitleChange, t, titleDraft]);
 
     useEffect(() => {
         if (!isEditingTitle) return;
@@ -399,39 +455,27 @@ export const CanvasNode = React.memo(function CanvasNode({
                 else onContextMenu(event, data.id);
             }}
         >
-            {!referenceSelectionState && (isSelected || hovered || isEditingTitle || (!isGroup && Boolean((data.title || "").trim()))) && (
-                <div className="absolute left-3 top-[-28px] z-[65] max-w-[calc(100%-24px)]" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
-                    {isEditingTitle ? (
-                        <input
-                            ref={titleInputRef}
-                            value={titleDraft}
-                            maxLength={64}
-                            className="h-6 max-w-full border-0 border-b border-dashed bg-transparent px-0 text-left text-xs font-medium outline-none"
-                            style={{ borderColor: theme.node.muted, color: theme.node.text }}
-                            onChange={(event) => setTitleDraft(event.target.value)}
-                            onBlur={finishTitleEditing}
-                            onKeyDown={(event) => {
-                                if (event.key === "Enter") finishTitleEditing();
-                                if (event.key === "Escape") {
-                                    setTitleDraft(data.title || "");
-                                    setIsEditingTitle(false);
-                                }
-                            }}
-                        />
-                    ) : (
-                        <button
-                            type="button"
-                            className={`block max-w-full truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium transition hover:border-current hover:opacity-100 ${isSelected || hovered ? "opacity-100" : "opacity-75"}`}
-                            style={{ color: theme.node.text }}
-                            title={data.title ? `${data.title}（${t("canvas.node.renameHint")}）` : t("canvas.node.renameHint")}
-                            onDoubleClick={(event) => {
-                                event.stopPropagation();
-                                setIsEditingTitle(true);
-                            }}
-                        >
-                            {data.title || t("canvas.node.untitled")}
-                        </button>
-                    )}
+            {!isGroup && !referenceSelectionState && (isSelected || hovered || isEditingTitle || Boolean((data.title || "").trim())) && (
+                <div className="group/title absolute left-3 top-[-28px] z-[65] flex max-w-[calc(100%-24px)] items-center gap-1" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+                    <NodeTitleInlineControl
+                        title={data.title}
+                        fallbackTitle={t("canvas.node.untitled")}
+                        renameHint={t("canvas.node.renameHint")}
+                        renameLabel={t("canvas.nodeToolbar.rename")}
+                        renameButtonTitle={t("canvas.nodeToolbar.renameTitle")}
+                        isEditing={isEditingTitle}
+                        isActiveOrHovered={isSelected || hovered}
+                        canRename={!referenceSelectionState}
+                        titleDraft={titleDraft}
+                        titleInputRef={titleInputRef}
+                        inputClassName="h-6 w-48 min-w-[100px] max-w-full rounded border px-1.5 text-left text-xs font-medium outline-none"
+                        buttonClassName={`min-w-0 truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium transition hover:border-current hover:opacity-100 ${isSelected || hovered ? "opacity-100" : "opacity-75"}`}
+                        theme={theme}
+                        onDraftChange={setTitleDraft}
+                        onStartEdit={startTitleEditing}
+                        onFinishEdit={finishTitleEditing}
+                        onCancelEdit={cancelTitleEditing}
+                    />
                 </div>
             )}
 
@@ -501,6 +545,15 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onDeleteBatchImage={(imageId) => onDeleteBatchImage?.(data.id, imageId)}
                         onViewBatchImage={(imageId) => onViewImage?.(data, imageId)}
                         groupChildCount={groupChildCount}
+                        isEditingTitle={isEditingTitle}
+                        titleDraft={titleDraft}
+                        titleInputRef={titleInputRef}
+                        isActiveOrHovered={isSelected || hovered}
+                        canRename={!referenceSelectionState}
+                        onTitleDraftChange={setTitleDraft}
+                        onStartTitleEdit={startTitleEditing}
+                        onFinishTitleEdit={finishTitleEditing}
+                        onCancelTitleEdit={cancelTitleEditing}
                     />
                 </div>
 
@@ -575,13 +628,148 @@ const nodeContentRenderers = {
     [CanvasNodeType.Group]: GroupNodeContent,
 } satisfies Record<CanvasNodeType, (props: NodeContentRendererProps) => ReactNode>;
 
-function GroupNodeContent({ node, theme, groupChildCount }: NodeContentRendererProps) {
+function NodeTitleInlineControl({
+    title,
+    fallbackTitle,
+    renameHint,
+    renameLabel,
+    renameButtonTitle,
+    isEditing,
+    isActiveOrHovered,
+    canRename,
+    titleDraft,
+    titleInputRef,
+    inputClassName,
+    buttonClassName,
+    pointerAuto = false,
+    theme,
+    onDraftChange,
+    onStartEdit,
+    onFinishEdit,
+    onCancelEdit,
+}: {
+    title?: string;
+    fallbackTitle: string;
+    renameHint: string;
+    renameLabel: string;
+    renameButtonTitle: string;
+    isEditing: boolean;
+    isActiveOrHovered: boolean;
+    canRename: boolean;
+    titleDraft: string;
+    titleInputRef: React.RefObject<HTMLInputElement | null>;
+    inputClassName: string;
+    buttonClassName: string;
+    pointerAuto?: boolean;
+    theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+    onDraftChange: (value: string) => void;
+    onStartEdit: () => void;
+    onFinishEdit: () => void;
+    onCancelEdit: () => void;
+}) {
+    const displayTitle = title || fallbackTitle;
+    if (isEditing) {
+        return (
+            <input
+                ref={titleInputRef}
+                value={titleDraft}
+                placeholder={fallbackTitle}
+                maxLength={64}
+                data-canvas-shortcuts-ignore
+                className={`${pointerAuto ? "pointer-events-auto " : ""}${inputClassName}`}
+                style={{ background: theme.toolbar.panel, borderColor: selectionBlue, color: theme.node.text }}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+                onChange={(event) => onDraftChange(event.target.value)}
+                onBlur={onFinishEdit}
+                onKeyDown={(event) => {
+                    event.stopPropagation();
+                    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        onFinishEdit();
+                    } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        onCancelEdit();
+                    }
+                }}
+            />
+        );
+    }
+    return (
+        <>
+            <button
+                type="button"
+                className={`${pointerAuto ? "pointer-events-auto " : ""}${buttonClassName}`}
+                style={{ color: theme.node.text }}
+                title={title ? `${title}（${renameHint}）` : renameHint}
+                onDoubleClick={(event) => {
+                    if (!canRename) return;
+                    event.stopPropagation();
+                    onStartEdit();
+                }}
+            >
+                {displayTitle}
+            </button>
+            {canRename ? (
+                <button
+                    type="button"
+                    className={`${pointerAuto ? "pointer-events-auto " : ""}grid size-5 shrink-0 place-items-center rounded transition hover:bg-black/10 dark:hover:bg-white/10 ${isActiveOrHovered ? "opacity-65 hover:opacity-100" : "opacity-0 group-hover/title:opacity-75"}`}
+                    style={{ color: theme.node.muted }}
+                    title={renameButtonTitle}
+                    aria-label={renameLabel}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onStartEdit();
+                    }}
+                >
+                    <Pencil className="size-3" />
+                </button>
+            ) : null}
+        </>
+    );
+}
+
+function GroupNodeContent({
+    node,
+    theme,
+    groupChildCount,
+    isEditingTitle,
+    titleDraft,
+    titleInputRef,
+    isActiveOrHovered,
+    canRename,
+    onTitleDraftChange,
+    onStartTitleEdit,
+    onFinishTitleEdit,
+    onCancelTitleEdit,
+}: NodeContentRendererProps) {
     const { t } = useTranslation();
     return (
         <div className="pointer-events-none flex h-full w-full p-3">
-            <div className="flex h-7 max-w-full items-center gap-2 px-1 text-xs font-medium" style={{ color: theme.node.text }}>
+            <div className="group/title flex h-7 max-w-full items-center gap-1.5 px-1 text-xs font-medium" style={{ color: theme.node.text }}>
                 <Group className="size-3.5 shrink-0" style={{ color: theme.node.muted }} />
-                <span className="truncate">{node.title || t("canvas.node.group")}</span>
+                <NodeTitleInlineControl
+                    title={node.title}
+                    fallbackTitle={t("canvas.node.group")}
+                    renameHint={t("canvas.node.renameHint")}
+                    renameLabel={t("canvas.nodeToolbar.rename")}
+                    renameButtonTitle={t("canvas.nodeToolbar.renameTitle")}
+                    isEditing={isEditingTitle}
+                    isActiveOrHovered={isActiveOrHovered}
+                    canRename={canRename}
+                    titleDraft={titleDraft}
+                    titleInputRef={titleInputRef}
+                    inputClassName="h-6 w-44 min-w-[100px] max-w-[220px] rounded border px-1.5 text-left text-xs font-medium outline-none"
+                    buttonClassName="min-w-0 truncate border-b border-dashed border-transparent py-0.5 text-left transition hover:border-current"
+                    pointerAuto
+                    theme={theme}
+                    onDraftChange={onTitleDraftChange}
+                    onStartEdit={onStartTitleEdit}
+                    onFinishEdit={onFinishTitleEdit}
+                    onCancelEdit={onCancelTitleEdit}
+                />
                 <span className="shrink-0 text-[11px] font-normal" style={{ color: theme.node.muted }}>
                     {t("canvas.node.nodeCount", { count: groupChildCount })}
                 </span>

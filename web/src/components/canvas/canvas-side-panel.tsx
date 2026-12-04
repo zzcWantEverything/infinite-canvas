@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { App, Empty, Input, Popconfirm, Select, Tag } from "antd";
-import { Check, ChevronRight, Download, Eye, FileText, Image as ImageIcon, ListChecks, Music2, Plus, Search, Settings2, Square, Trash2, Type, Video } from "lucide-react";
+import { Check, ChevronRight, Download, Eye, FileText, Image as ImageIcon, ListChecks, Music2, Pencil, Plus, Search, Settings2, Square, Trash2, Type, Video } from "lucide-react";
 import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 
@@ -29,6 +29,7 @@ type Props = {
     selectedNodeIds: Set<string>;
     onFocusNode: (nodeId: string) => void;
     onPreviewNode: (nodeId: string) => void;
+    onRenameNode?: (nodeId: string, title: string) => void;
     onInsertAsset: (payload: InsertAssetPayload) => void;
 };
 
@@ -49,7 +50,7 @@ const STATUS_COLOR: Record<string, string> = {
     idle: "transparent",
 };
 
-export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onInsertAsset }: Props) {
+export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onRenameNode, onInsertAsset }: Props) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [tab, setTab] = useState<PanelTab>("canvas");
@@ -104,7 +105,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
                 </div>
                 <div className="mt-2 min-h-0 flex-1 overflow-hidden">
                     {tab === "canvas" ? (
-                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} theme={theme} />
+                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onRenameNode={onRenameNode} theme={theme} />
                     ) : (
                         <CanvasAssetsTab onInsert={onInsertAsset} theme={theme} />
                     )}
@@ -135,7 +136,7 @@ function nodePreviewText(node: CanvasNodeData) {
     return getNodeDefinition(node.type)?.title || node.type;
 }
 
-function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; theme: CanvasTheme }) {
+function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onRenameNode, theme }: { nodes: CanvasNodeData[]; selectedNodeIds: Set<string>; onFocusNode: (nodeId: string) => void; onPreviewNode: (nodeId: string) => void; onRenameNode?: (nodeId: string, title: string) => void; theme: CanvasTheme }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
@@ -145,6 +146,46 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, th
     const [checked, setChecked] = useState<Set<string>>(new Set());
     const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
     const [exporting, setExporting] = useState(false);
+    const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+    const [editingTitle, setEditingTitle] = useState("");
+    const editingInputRef = useRef<HTMLInputElement>(null);
+    const editingActiveRef = useRef(false);
+
+    useEffect(() => {
+        if (!editingNodeId) return;
+        const focusAndSelect = () => {
+            editingInputRef.current?.focus();
+            editingInputRef.current?.select();
+        };
+        focusAndSelect();
+        const frame = window.requestAnimationFrame(() => {
+            if (document.activeElement !== editingInputRef.current) focusAndSelect();
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [editingNodeId]);
+
+    const startRename = (node: CanvasNodeData) => {
+        if (!onRenameNode) return;
+        editingActiveRef.current = true;
+        setEditingNodeId(node.id);
+        setEditingTitle(node.title || "");
+    };
+
+    const cancelRename = () => {
+        editingActiveRef.current = false;
+        setEditingNodeId(null);
+        setEditingTitle("");
+    };
+
+    const commitRename = (node: CanvasNodeData) => {
+        if (!editingActiveRef.current) return;
+        editingActiveRef.current = false;
+        const fallback = node.title || (node.type === CanvasNodeType.Group ? t("canvas.node.group") : t("canvas.node.untitled"));
+        const nextTitle = editingTitle.trim() || fallback;
+        setEditingNodeId(null);
+        setEditingTitle("");
+        if (nextTitle !== (node.title || "")) onRenameNode?.(node.id, nextTitle);
+    };
 
     const filtered = useMemo(() => {
         const query = keyword.trim().toLowerCase();
@@ -225,6 +266,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, th
                             const isImage = node.type === CanvasNodeType.Image && node.metadata?.content;
                             const isChecked = checked.has(node.id);
                             const active = selectMode ? isChecked : selectedNodeIds.has(node.id);
+                            const isEditing = !selectMode && editingNodeId === node.id;
                             return (
                                 <div key={node.id} className={cn("group relative flex items-center rounded-lg transition", depth && "ml-5", active ? "" : "hover:bg-black/5 dark:hover:bg-white/5")} style={active ? { background: theme.toolbar.activeBg } : undefined}>
                                     {depth ? <span className="pointer-events-none absolute -left-3 top-[calc(-50%-0.4rem)] h-[calc(100%+0.4rem)] w-3 rounded-bl-md border-b border-l opacity-45" style={{ borderColor: theme.node.stroke }} /> : null}
@@ -233,24 +275,72 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, th
                                             <ChevronRight className={cn("size-3.5 transition-transform", !collapsedGroups.has(node.id) && "rotate-90")} />
                                         </button>
                                     ) : null}
-                                    <button type="button" onClick={() => (selectMode ? toggleChecked(node.id) : onFocusNode(node.id))} className={cn("flex min-w-0 flex-1 items-center gap-3 py-2 pr-2 text-left", node.type === CanvasNodeType.Group && hasChildren ? "pl-0" : "pl-2")} title={selectMode ? undefined : t("canvas.sidePanel.focusNode")}>
-                                        {selectMode ? <CheckMark checked={isChecked} theme={theme} /> : null}
-                                        <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-md">
-                                            {isImage ? <img src={previewUrlFor(node.metadata?.storageKey) || cachedImageUrlFor(node.metadata?.storageKey) || node.metadata?.content} alt={node.title} loading="lazy" decoding="async" className="size-full object-cover" /> : <Icon className="size-5 opacity-60" />}
-                                        </span>
-                                        <span className="min-w-0 flex-1 space-y-0.5">
-                                            <span className="block truncate text-sm font-medium leading-snug">{node.title || getNodeDefinition(node.type)?.title || t("canvas.node.untitled")}</span>
-                                            <span className="block truncate text-xs leading-snug opacity-50">{nodePreviewText(node)}</span>
-                                        </span>
-                                        {node.metadata?.status && node.metadata.status !== "idle" ? <span className="size-1.5 shrink-0 rounded-full" style={{ background: STATUS_COLOR[node.metadata.status] || "transparent" }} /> : null}
-                                    </button>
-                                    {selectMode || !isImage ? null : (
-                                        <div className="flex shrink-0 flex-col items-center gap-0.5 pr-1.5">
-                                            <button type="button" onClick={() => onPreviewNode(node.id)} className="grid size-7 place-items-center rounded-md opacity-55 transition hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10" aria-label={t("canvas.sidePanel.preview")} title={t("canvas.sidePanel.preview")}>
-                                                <Eye className="size-3.5" />
-                                            </button>
+                                    {isEditing ? (
+                                        <div className={cn("flex min-w-0 flex-1 items-center gap-3 py-2 pr-2 text-left", node.type === CanvasNodeType.Group && hasChildren ? "pl-0" : "pl-2")}>
+                                            <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-md">
+                                                {isImage ? <img src={previewUrlFor(node.metadata?.storageKey) || cachedImageUrlFor(node.metadata?.storageKey) || node.metadata?.content} alt={node.title} loading="lazy" decoding="async" className="size-full object-cover" /> : <Icon className="size-5 opacity-60" />}
+                                            </span>
+                                            <div className="min-w-0 flex-1 space-y-0.5">
+                                                <input
+                                                    ref={editingInputRef}
+                                                    value={editingTitle}
+                                                    placeholder={node.type === CanvasNodeType.Group ? t("canvas.node.group") : t("canvas.node.untitled")}
+                                                    maxLength={64}
+                                                    data-canvas-shortcuts-ignore
+                                                    className="h-6 w-full rounded border px-1.5 text-sm font-medium outline-none"
+                                                    style={{ background: theme.canvas.background, borderColor: theme.node.activeStroke, color: theme.node.text }}
+                                                    onChange={(event) => setEditingTitle(event.target.value)}
+                                                    onBlur={() => commitRename(node)}
+                                                    onKeyDown={(event) => {
+                                                        event.stopPropagation();
+                                                        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                                                            event.preventDefault();
+                                                            commitRename(node);
+                                                        } else if (event.key === "Escape") {
+                                                            event.preventDefault();
+                                                            cancelRename();
+                                                        }
+                                                    }}
+                                                />
+                                                <span className="block truncate text-xs leading-snug opacity-50">{nodePreviewText(node)}</span>
+                                            </div>
                                         </div>
+                                    ) : (
+                                        <button type="button" onClick={() => (selectMode ? toggleChecked(node.id) : onFocusNode(node.id))} className={cn("flex min-w-0 flex-1 items-center gap-3 py-2 pr-2 text-left", node.type === CanvasNodeType.Group && hasChildren ? "pl-0" : "pl-2")} title={selectMode ? undefined : t("canvas.sidePanel.focusNode")}>
+                                            {selectMode ? <CheckMark checked={isChecked} theme={theme} /> : null}
+                                            <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-md">
+                                                {isImage ? <img src={previewUrlFor(node.metadata?.storageKey) || cachedImageUrlFor(node.metadata?.storageKey) || node.metadata?.content} alt={node.title} loading="lazy" decoding="async" className="size-full object-cover" /> : <Icon className="size-5 opacity-60" />}
+                                            </span>
+                                            <span className="min-w-0 flex-1 space-y-0.5">
+                                                <span
+                                                    className="block truncate text-sm font-medium leading-snug"
+                                                    onDoubleClick={(event) => {
+                                                        if (selectMode || !onRenameNode) return;
+                                                        event.stopPropagation();
+                                                        startRename(node);
+                                                    }}
+                                                >
+                                                    {node.title || getNodeDefinition(node.type)?.title || t("canvas.node.untitled")}
+                                                </span>
+                                                <span className="block truncate text-xs leading-snug opacity-50">{nodePreviewText(node)}</span>
+                                            </span>
+                                            {node.metadata?.status && node.metadata.status !== "idle" ? <span className="size-1.5 shrink-0 rounded-full" style={{ background: STATUS_COLOR[node.metadata.status] || "transparent" }} /> : null}
+                                        </button>
                                     )}
+                                    {!selectMode && !isEditing && (onRenameNode || isImage) ? (
+                                        <div className="flex shrink-0 items-center gap-0.5 pr-1.5">
+                                            {onRenameNode ? (
+                                                <button type="button" onClick={() => startRename(node)} className="grid size-7 place-items-center rounded-md opacity-0 transition hover:bg-black/10 hover:opacity-100 group-hover:opacity-65 dark:hover:bg-white/10" aria-label={t("canvas.nodeToolbar.rename")} title={t("canvas.nodeToolbar.rename")}>
+                                                    <Pencil className="size-3.5" />
+                                                </button>
+                                            ) : null}
+                                            {isImage ? (
+                                                <button type="button" onClick={() => onPreviewNode(node.id)} className="grid size-7 place-items-center rounded-md opacity-55 transition hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10" aria-label={t("canvas.sidePanel.preview")} title={t("canvas.sidePanel.preview")}>
+                                                    <Eye className="size-3.5" />
+                                                </button>
+                                            ) : null}
+                                        </div>
+                                    ) : null}
                                 </div>
                             );
                         })}
