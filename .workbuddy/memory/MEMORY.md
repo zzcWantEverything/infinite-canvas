@@ -32,25 +32,35 @@
   图片节点走 `selectableModelsByCapability(config, "image")`（渠道 capability 标签过滤）。
 - 计价单位 = `catalogVariant(name).capabilities.billingUnit`（`second`/`request`）。不要用「1 秒和 2 秒是否同价」启发式——阶梯起步价（如 ≤5 秒一口价、之后按秒）会误判成按次。
 - 展示名格式「组名 · 型号 分辨率[ 按秒]」，`model-picker-groups.ts` 按 `" · "` 切成「组标题 + 线路名」，没 ` · ` 就整串当名字。
-- **模型下拉的分组覆盖**：`model-picker-groups.ts` 的 `MODEL_GROUP_OVERRIDES`（按模型 id 指定分组名），灵境那 8 个档位统一归到「特惠优选」。只影响展示，取值仍是 `渠道::模型名`。别改成按「特惠版」前缀匹配——老 miniKey 渠道也有同名模型，会被误吸进来。
+- **模型下拉的「特惠优选」动态归组与置顶**（2026-11-27 `1a41bc5` / `cd77c85` + 2026-12-03 `a632a29`）：`model-picker-groups.ts` 已取消硬编码 `MODEL_GROUP_OVERRIDES`，改为显式 `特惠优选` 卡片（`variant_group="seedance-promo"`）+ `DYNAMIC_PROMO_PATTERN`（`^model-\d+$` 且展示名含「特惠」）统一合并去重并**固定置顶到分组第 0 位**，同时剥离条目重复的「特惠版」前缀（避免误吸老 miniKey 渠道）；组内固定「全模态旗舰 → 2.5 特惠按价升序 → 2.0 特惠按价升序」。只影响展示，取值仍是 `渠道::模型名`。
 - **分档价差大的模型选中即落默认档**：`videoModelDefaultResolution(model)` 指定默认档（如特惠按秒款 480P），`applyNodeConfigPatch` / store 的 `updateConfig("videoModel")` 会把 `vquality` 与 `size` 一起落档；下拉报价也按这一档报。只在面板 effect 里落档不够——旧节点已有 `vquality` 时不会触发。
 
-## 图片生成（2026-11-24）
+## 图片生成（2026-11-24；2026-12-03 切至灵镜 5 款）
 
-- **参数按模型分流**：上游只有 `tt-image-2` 收 `size + quality`，`tt-image-2.5/2.6/banana` 系列只认 `aspectRatio + imageSize`。画柚走 OpenAI 图片协议只发 `size`，换算在网关插件里做（minikey 1.4.10）；**不要在前端按模型名拼 aspectRatio**。
-- **比例选项按能力渲染**：`image-settings-panel.tsx` 从 `catalogVariant(model).capabilities.fields.ratio.enum` 取可选比例，没声明才退回香蕉系写死列表。上游是**按线路**限制的（同一模型换条线路限制就不同），只能信目录，不能按模型名猜。
-- **清晰度只有 1K**：上游目前只开 1K 档，`AVAILABLE_IMAGE_SCALES = ["1k", "auto"]`；以后开放 2K/4K 把值加回数组即可。
-- **1k 预设要压在 150 万像素内**：`imageSizePresets["1k"]` 的 2:3 / 3:2 / 21:9 / 9:21 改成 `960x1440` / `1440x960` / `1680x720` / `720x1680`，否则上游按 2K 计费、界面却写 1k。
-- **默认比例 16:9**：`defaultConfig.size = "16:9"`；`persist` 的 `version: 1` + `migrate` 只把旧默认值 `1:1` 升上来，用户显式选过的不动。已有画布图片节点的比例存在节点元数据里，不会跟着变。
+- **当前线上渠道与路由（2026-12-03）**：miniKey 7 款图片模型已下架，改走灵镜生图 5 款（`image2.6 fast` / `image2.6 pro` / `image2.6` / `image2.5` / `image2.0`，默认 `model-102055135080873991`，`use-config-store.ts` 持久化 `version: 4` 自动迁移旧 `tt-image-*`/`banana-*`）。`services/api/image.ts` 按目录 `variant.task_plugin` 动态决定 `/v1/tasks/<plugin>`（不再写死 `minikey`）。
+- **参数按模型分流**：画柚只发标准 OpenAI 图片协议参数，各上游差异在 `../new-api` 插件层适配，**不要在前端按模型名拼装上游私有参数**。
+- **比例与清晰度按能力动态渲染**：`image-settings-panel.tsx` 从 `catalogVariant(model).capabilities.fields` 动态读取 `ratio` 与 `1k / 2k / 4k / auto` 档位（灵镜生图支持 1K/2K/4K）。⚠️ `/image` 工作台（`pages/image/index.tsx`）传给 `ImageSettingsPanel` 时必须覆写 `config={{ ...config, model }}`（同时面板内部兜底读 `config.imageModel`），否则 `config.model` 残留视频模型名会导致清晰度只显示 `1k/自动`；`model-picker.tsx` 需将 `catalogVersion` 订阅放在 `serverOptions` 之前，并在图片估价时传入清晰度档位。
+- **1k 预设要压在 150 万像素内**：`imageSizePresets["1k"]` 的 2:3 / 3:2 / 21:9 / 9:21 为 `960x1440` / `1440x960` / `1680x720` / `720x1680`，避免被上游按 2K 计费。
+- **默认比例 16:9**：`defaultConfig.size = "16:9"`；`persist` 的 `migrate` 只升级旧默认值，用户显式选过的不动。已有画布图片节点的比例存在节点元数据里，不会跟着变。
 - **提示词引用编号本地校验**：`lib/image-reference-prompt.ts` 的 `maxImageReferenceIndex()` 识别 `图片N` / `图N` / `Image N`（>100 当噪声），`createVideoGenerationTask` 派发前比对 `min(附件数, 模型 maxImages)`，超界直接报错——上游对越界请求回 502 并附一段 curl 教程。
 
 ## 画布交互（2026-11 中）
 
+- **画布提示词 `@素材名` 自动引用与连线（2026-12-04）**：
+  - `web/src/lib/canvas/canvas-prompt-auto-mention.ts`：仅匹配**当前画布已有素材节点**（图片/视频/音频/文本，排除自身），自动去扩展名归一化（`.png/.jpg/.mp4/.mp3` 等，写全名带后缀也可直接消歧），按最长优先扫描 `@素材名`，自动跳过邮箱 `@` 与配置节点 `@[node:...]`；
+  - `web/src/components/canvas/canvas-auto-mention-bar.tsx`：接入 `canvas-node-prompt-panel.tsx`（含放大编辑弹窗）与 `canvas-config-composer.tsx`，检测到 `@素材名` 时弹出**醒目确认卡片 + 主色确认按钮**；存在画布重名素材时**高亮重名冲突块**并提供带缩略图/悬停预览/类型徽标的点选器（全部重名选定后方可确认），同时提示画布未找到的 `@名称`；
+  - `web/src/pages/canvas/project.tsx`：`connectNodeReferences()` 确认时一次性把未连线素材自动连线到当前节点（若当前节点挂在 Config 节点上则连到该 Config 节点，并跳过已通过 Group 连入的节点），再单遍将 `@素材名` 替换为对应引用标签（`图片1`/`视频 1`/`音频 1` 或 `@[node:id]`）立即渲染为芯片。
+- **批量拖放/上传素材网格排布与标题常显（2026-12-04）**：
+  - `web/src/lib/canvas/canvas-batch-layout.ts`：`layoutBatchNodesGrid()` 按每个节点的真实宽高进行行优先网格排布（1–4 张单行，5–6 张 3 列，7–8 张 4 列，9+ 张 5 列；水平缝隙 `32px`，行间距 `56px` 为顶部 `28px` 节点标题栏留白），彻底替换旧的 `+40px` 对角线堆叠；`web/src/pages/canvas/project.tsx` 的 `importMediaFilesAtPosition` 统一接管 `handleDrop` 与 `handleImageInputChange`（并发 4 保序读取、单次原子落盘，批量 `>1` 时不自动弹 600px 提示词面板遮挡画布）；
+  - `web/src/components/canvas/canvas-node.tsx`：非分组且带标题的节点常驻展示顶部名称栏（默认 `opacity-75`、悬停/选中 `opacity-100`，悬停提示完整文件名），方便直接对照名称在提示词中 `@引用`。
 - **新建节点菜单**：右键空白画布触发（`preventCanvasContextMenu` 里 `setNodeCreatePosition`）；双击空白只关菜单。选择参考图模式下右键不弹。
 - **拖入图片**：节点统一成视频比例（横 16:9 / 竖 9:16，`nodeSizeFromRatio`），内容 `object-contain`；不再按图片原始宽高比浮动。
-- **云存储前端**（`8b44fd9` 已发布）：`canvas-cloud.ts`（/api/canvas/* + COS 预签名直传、签名回放）、
-  `canvas-cloud-sync.ts`（项目 push/pull，本地 id↔云端 uuid 映射，冲突以服务端为准）、`file-storage`/`image-storage`
-  （本地 blob 秒回显 + fire-and-forget 传云，objectKey 映射存 localforage）。后端对应 new-api `/api/canvas/*`（`cc75bc8f9` 已上线）。
+- **云存储前端、省流缓存与 CDN 回放**（`7d8acf6` / `1fec19f` + `../new-api` `a02313984`）：
+  - `canvas-cloud.ts`：按 `userId` 隔离的签名 URL 内存缓存 + `50ms` 微批量合并；`canvas-cloud-sync.ts`：`3s` 防抖 + payload 哈希跳过无变更 PUT + 按 `revision` 跳过重复 GET（冲突以服务端为准）。
+  - **云端图片本机持久缓存（`1fec19f`）**：`image-storage.ts` 新增 IndexedDB `cloud_image_cache`（上限 `300 张 / 250MB` 自动 LRU 淘汰，与本地 `image_files` 隔离）+ `768px` WebP 缩略图；上传/补传成功顺手写入 `media/...` 缓存；画布可视区域 `canvas-node.tsx` 单次 `fetch` 落盘防 `<img>` + `fetch` 双倍流量，失败回退签名 URL；`cleanupUnusedImages` 保护仍在 `cloud_image_cache` 内的缩略图。跨 6h 签名窗口或跨天重开画布，图片 0 流量。
+  - **按需加载与零偷跑**：全站远程 `<video>` / `<audio>` 一律 `preload="none"`（本地 `blob:` 保留 `metadata`）；`/canvas` 封面 `pickProjectCover` 优先图片节点、`resolveVideoPreview` 默认 `allowRemote=false`（远程视频无本地首帧缓存显示静态占位图标，禁止列表页拉流）；侧边栏与引用栏 `<img>` 均加 `loading="lazy" decoding="async"`。
+  - **产物直存、图床鉴权与 CDN**：`video.ts` 优先走 `/v1/videos/:id/content?format=json` COS 内网直存；仅对同源 `/imgbed/upload` 附带 `Authorization: Bearer` 供 Nginx `auth_request` 校验（不向第三方图床泄露）；`imgbed/server.js` 支持 SHA-256 去重、`immutable` 缓存、`ALLOWED_TYPES` + 魔数校验、非 root `USER node`；云端媒体下载/回放已切至腾讯云 CDN **`https://media.huayou.cloud`**（Type D 防盗链 + 30 天边缘缓存 + CORS `https://huayou.cloud`），上传 `PUT` 继续直连 COS 源站。
+- **认证与静态资源**（`543bd80` / `7d8acf6`）：`services/api/auth.ts` + `pages/auth/index.tsx` 已接入 Cloudflare Turnstile 人机校验；`logo.png` / `logo-mark.png` / `favicon.png` 已压缩瘦身，Nginx 对 `logo*` 设 7 天缓存。
 
 ## 画布渲染约定
 
@@ -87,6 +97,7 @@ cd web && npx prettier --check <file>
   脚本切软链后自检首页，只保留最近 5 个版本。
 - 走 tgz 时包内可以裹一层目录，脚本会自己找 `index.html` 所在层提上来；找不到就中止且不动线上。
 - 校验线上 assets 必须带 `-A 'Mozilla/5.0'`：nginx 对空 UA 返 403，会误判成发布失败。
+- 线上健康检查须走 HTTPS：`http://127.0.0.1/<路由>` 会被 Nginx `301` 跳转，校验请用 `curl -fsSIkL -A 'Mozilla/5.0' https://127.0.0.1/<路由>`。
 - 2026-11-23 实测：`VERSION` 仍停在 `v0.20.1`（此后只切 `releases/web/<时间戳>`、没再升版本号），线上指向 `releases/web/20261121-131023`，首页 `<title>画柚</title>`、主包 `index-DnYTZ0o7.js`。
 
 ## 爆款转绘 /copy（2026-11-18）
@@ -159,3 +170,47 @@ cd web && npx prettier --check <file>
 - task id 的落法照抄视频：写进节点 `metadata.imageTaskId` + `forceCloudPushRef` 立刻落盘 + 骨架里 10 秒兜底扫描续查。**不要**再把 id 存在队列或观察者里（都试过，会因为找不到目标节点而失效）。
 - 参考图内联成 Base64 Data URL 传 `params.images`；上游 `banana` 分组临时下线时会 100% 失败，与代码无关。
 - 构建自检：改了源码后先在 `dist/assets/index-*.js` 里 grep 新增字符串；hash 不变 = 改动没编进去。
+
+## 资产库云同步与客服入口（2026-12-02）
+
+- 我的素材已上云并按账号隔离：`web/src/services/asset-cloud.ts` + `web/src/services/asset-cloud-sync.ts` + `web/src/stores/use-asset-store.ts`，对接 `../new-api` 的 `user_assets` 表与 `/api/user/assets`（`GET` / `PUT /:id` / `POST /batch` / `DELETE /:id`）。
+- 支持跨标签页同步；`web/src/components/canvas/asset-picker-modal.tsx` 在添加素材后实时刷新（无需刷新页面）并支持 `defaultTab`；云端资产引用的媒体在后端钉选保护，避免被 15 天 `canvas_gc` 清理。
+- 客服按钮 `web/src/components/layout/support-contact-button.tsx` 直接展示微信二维码（`web/src/assets/support-wechat-qr.jpg`）。
+
+## 特惠模型排序与视频上传大小对齐（2026-12-03）
+
+- **特惠模型顺序与置顶红线**（`web/src/lib/model-picker-groups.ts`、`web/src/components/model-picker.tsx`）：
+  - 新上架的 DD Seedance 2.5（`seedance_v2.5` / `seedance_v2.5_full`）通过 `PINNED_TOP_VIDEO_MODELS` 归入「特惠优选」并固定排在最顶部（第 1、2 位，且判定优先于 `isExplicitVariantGroup`，防止后台改分组或同步把它冲出「特惠优选」）；
+  - 其余条目严格保持原有排序：**全模态旗舰排第一 → 2.5 特惠按价升序 → 2.0 特惠按价升序 → 其他按价升序**。
+  - ⚠️ **排序比较器 `NaN` 坑（2026-12-03 踩坑修复）**：`pinnedVideoOrder()` 与 `priceDiff` 严禁对未命中项返回 `Infinity` 后直接用 `diff !== 0` 短路——`Infinity - Infinity === NaN` 且 `NaN !== 0` 为 `true`，会把后面所有排序规则整段跳过！现 `pinnedVideoOrder()` 未命中返回有限值 `PINNED_TOP_VIDEO_MODELS.length`，`priceDiff` 须经 `Number.isFinite(priceDiff) && priceDiff !== 0` 保护。
+- **视频 2K/4K 档位支持（2026-12-03）**：`web/src/lib/media-size.ts`、`web/src/config/video-models.ts`、`web/src/components/video-settings-panel.tsx`、`web/src/components/copy/copy-settings-panel.tsx` 与 `web/src/services/api/video.ts`（`mapVideoSize` 支持至 `2160` 并显式附带 `resolution` 表单字段）已完整支持 `2K`/`4K` 视频分辨率（适配见微灵矩 DD `seedance_v2.5` / `seedance_v2.5_full`）。
+- **「剩余 xx 份」徽章排查口诀**（`ModelStockBadge` → `catalogVariantStock(name)`）：前端只渲染 `/api/user/models/catalog` 下发的 `variants[].stock.remaining`，前端不会主动隐藏。若徽章消失先查两处：① 后端 `../new-api` CH#11 的 `setting.catalog_sync.format` 是否仍为 `"lingjing_models"`（已修后台编辑渠道覆盖 Bug）；② 上游 `https://ai.ljvideo.cn/api/models` 是否把对应限量模型（如 `model-383098755454392198` 全模态旗舰）标为 `MAINTENANCE` 被 `catalog_sync` 软下线（若需单条豁免，可在后端对其设 `sync_blocked=1`）。
+- **媒体/视频上传大小上限单一权威来源**：`web/src/lib/media-upload-limits.ts`——参考素材单文件与视频请求总包上限 **`50MB`**（`MAX_REFERENCE_MEDIA_MB` / `MAX_VIDEO_REQUEST_TOTAL_MB`，对齐 `../new-api` `mediaHostMaxFileBytes = 50 << 20`、imgbed `MAX_BYTES=50` 与 Nginx `/etc/nginx/snippets/imgbed-proxy.conf` `client_max_body_size 55m`）；画布云端媒体上限 **`200MB`**（`MAX_CANVAS_MEDIA_MB`）。
+- **上传原则：快失败、少兜底**——超限直接明确提示体积上限，不做隐式压缩或冗余降级；`web/src/services/api/http.ts` 与 `web/src/lib/upstream-error.ts` 透传 `413` / `415` 明确提示。
+- **图床停用与参考图转存迁移（2026-12-04）**：`../new-api` 任务插件参考图已切至腾讯云 COS（`media/ephemeral-refs/`）+ CDN（`https://media.huayou.cloud`），`imgbed` 容器已停用（Nginx `/imgbed/public/` 保留静态只读、`/imgbed/upload` 返 `503`）。画布/短剧/素材库展示 0 依赖 `imgbed`；若未来重开火山直连（CH#12），需先将 `web/src/services/api/video.ts` 的 `/imgbed/upload` 改为 COS 预签名直传。
+
+## 画布本地 Agent 与插件（2026-12-03）
+
+- 顶栏 Agent 状态入口已在 `web/src/components/canvas/canvas-top-bar.tsx` 放开（移除 `SHOW_AGENT_STATUS = false`）。
+- 全站面向用户的 Agent 交互文案已泛化为 **Agent**（`Agent 已连接` / `Agent 未连接` / `方式一：使用 Agent 插件 / MCP` / `Agent 插件提醒` / 助手消息标题 `Agent` 等，不再限定 `Codex`），连接面板 `web/src/components/agent/agent-connect-view.tsx` 提供 Codex（插件源/插件/MCP）与 Claude Code（MCP）一键复制安装与移除命令；保留 `web/src/components/agent/local-agent-panel.tsx` 中匹配本地服务错误文案 `Codex 正在运行` 的兼容判断。
+- **插件源必须使用本仓库 `zzcWantEverything/infinite-canvas`，不能换回上游 `basketikun/infinite-canvas`**：上游已升级为 `@basketikun/infinite-canvas@1.0.0` 并明确不再支持在线网页 MCP；本仓库 `plugins/infinite-canvas/`（插件名 `infinite-canvas`）仍对接协议 `v6` 的 `@basketikun/canvas-agent@latest`（npm `0.6.0`）且 `skills/open-canvas/SKILL.md` 打开 `https://huayou.cloud/canvas?mode=new...`。注意 `zzcWantEverything/infinite-canvas` 需保持 Public，若日后转 Private 需单独拆公开仓库托管 `.agents/plugins/marketplace.json` + `plugins/infinite-canvas/`。
+- **Windows 本地 Agent 坑（本机）**：新版 `@openai/codex` 不认 `--stdio`（须传 `--listen stdio://`），且部分 bundled `codex.exe`（如 `0.146.0`）在 Windows 会 `0xC0000142` 崩溃；`canvas-agent/src/agent/codex-client.ts` 已新增 `selectAppServerArgs` 与 `resolveCodexAppServerSpawn` 自动选择最高可用版本。注意 npm 上 `@basketikun/canvas-agent@0.6.0` 未包含该修复，外部 Windows 用户如遇该问题需发布自有 npm 包替换。
+
+## Windows 构建与发布补充陷阱（本机，2026-12-03）
+
+- PowerShell 5.1 管道会损坏二进制流，**不要用 `tar -czf - | ssh ...`**；应先落临时 `.tgz` → `scp` 到服务器 `/tmp/` → 远端解压并 `ln -sfn` 切 `/home/ubuntu/dist` → 清理本地与远端临时包。
+- `vite build` 遇到 Windows `esbuild` 临时文件锁时，将 `$env:TEMP` / `$env:TMP` 指向项目内 `web/node_modules/.esbuild-tmp`（构建完清理）也可稳定编译。
+- 多会话并发修改工作区时（如 `zh-CN.ts` / `en-US.ts`、`drama/*` 存在未提交 WIP），**严禁 `git add -A` / `git add .`**；仅精确 `git add -- <files>`，对同文件并存未提交 hunk 可用 `git hash-object -w` + `git update-index --cacheinfo` 只暂存目标 hunk。
+
+## 短剧项目 /drama 与实时 @资产芯片编辑器（2026-12-02）
+
+- **路由与模块**：侧栏「短剧项目」（`slug: "drama"`，`web/src/constant/navigation-tools.ts`）→ `/drama`、`/drama/:projectId`、`/drama/:projectId/episodes/:episodeId`（`web/src/router.tsx`）；核心文件 `web/src/types/drama.ts`、`web/src/config/drama-styles.ts`、`web/src/services/api/drama.ts`、`web/src/pages/drama/*`；对接 `../new-api` 的 `/api/user/drama/projects` 与 `/api/user/drama/vault`，纯文本 LLM 分析复用 `/api/user/copy/analyze`（`req.Image` 已放宽为可选）。
+- **手动分镜时长粒度（`shotUnitTarget`）**：`DramaGenSettings.shotUnitTarget` 支持手动选 `15`（10–15s / 2–3 节拍）或 `30`（20–30s / 3–5 节拍），`videoSeconds` 默认 `"auto"`；不要再在 `generateDramaStoryboard` 中将单元时长硬夹到 `Math.min(15, dur)`。
+- **实时 `@资产` 芯片编辑器（`web/src/pages/copy/components/shot-prompt-editor.tsx`）**：`/drama` 与 `/copy` 共用 `ShotPromptEditor` + `ShotPromptChipInput`（`contentEditable` 原子芯片，内联编辑与 880px 放大弹窗外观与行为一致）：
+  - 彩色 `@资产名` 芯片内置缩略图/图标与 `图N` 编号（无图显示虚线框）；光标定位 `@` 下拉菜单（Portal `z-[1300]`，处理 `isImeComposing` 防中文输入法误触）与共享悬停预览浮卡（Portal `z-[1350]`，压过 Antd Modal `z-index: 1000`）；
+  - `onCopy` / `onCut` 必须序列化回纯文本 `@资产名`（不带出 `图N` 徽章）；资产图或 `图N` 变更走 DOM 原位刷新（`updateAssetChipElement`）保住光标位置；尾部换行依赖哨兵 `<br data-sentinel="1" />`；DOM `Range` 属性是 `range.collapsed`（不是 `isCollapsed`）。
+  - `web/src/pages/drama/components/episode-step-storyboard.tsx` 的 `updateShot` 必须把提及的 `projectLibrary` 资产自动导入与分镜绑定合并进**单次** `onUpdateEpisode`，避免 React 闭包竞态覆盖。
+- **参考图数量上限与排序红线**：`resolveDramaShotRefs` 直接使用模型真实 `cap.maxImages`（Seedance 2.5 为 `10`/`16`/`30`），**不要写死 `Math.min(cap.maxImages, 9)`**；`resolveDramaShotBoundAssets` 必须将正文 `@` 提及资产排在未提及的 `shot.roles/scenes/items` 之前，超上限在 UI 显式提示。（注：`/copy` 的 `web/src/pages/copy/index.tsx` 仍保留 `Math.min(cap.maxImages, 9)`，后续扩展时需留意。）
+- **风格封面图与云端还原**：20 套预设风格封面位于 `web/public/drama-styles/<id>.webp`（`640×400` WebP），由 `web/src/config/drama-styles.ts` 的 `coverImage` 引用；自定义风格封面走 `generateDramaStyleCover`，云端持久化存 `coverStorageKey` 并经 `hydrateVaultDoc` 还原签名链接。
+- **外部脚本调 `/v1/tasks/{id}/artifacts` 坑**：网关返回的 `content_url` 指向内部 `http://localhost:3000/v1/tasks/...`，外部脚本拉取产物时须将 origin 改写为 `https://huayou.cloud`（对齐 `web/src/services/api/image.ts` 的 `fetchImageTaskUrls`）并带 `User-Agent: Mozilla/5.0` 与 `Authorization: Bearer`。
+- **工作区未提交状态提醒**：短剧首版已提交 `94a5ac2`；后续三轮迭代（`15s/30s` 手动选择、实时 `@` 芯片放大弹窗与参考图上限修复、20 套风格封面图+自定义 AI 封面）已部署验证过生产环境，但当前仍以未提交状态保留在本地工作区（`drama/*`、`shot-prompt-editor.tsx`、`drama-styles/*` 等）。
