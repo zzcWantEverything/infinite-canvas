@@ -86,3 +86,30 @@ export function applyNodeConfigPatch(node: CanvasNodeData, patch: Partial<Canvas
     const size = typeof patch?.size === "string" && !node.metadata?.content ? nodeSizeFromRatio(patch.size, spec.width, spec.height) : null;
     return size && (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video) ? { ...next, ...size, position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 } } : next;
 }
+
+const STORYBOARD_TITLE_PREFIX = "分镜";
+const STORYBOARD_TITLE_RE = /^分镜(\d+)$/;
+
+export function isDefaultVideoNodeTitle(title: string | undefined): boolean {
+    const trimmed = (title || "").trim();
+    if (!trimmed) return true;
+    return (
+        trimmed === "视频" ||
+        trimmed === "Video" ||
+        trimmed === "Generated Video" ||
+        trimmed.endsWith(" Copy")
+    );
+}
+
+export function nextVideoStoryboardTitle(nodes: CanvasNodeData[], excludeNodeId?: string): string {
+    let maxIndex = 0;
+    for (const node of nodes) {
+        if (node.type !== CanvasNodeType.Video || node.id === excludeNodeId) continue;
+        const match = (node.title || "").trim().match(STORYBOARD_TITLE_RE);
+        if (match) {
+            const num = Number(match[1]);
+            if (Number.isFinite(num) && num > maxIndex) maxIndex = num;
+        }
+    }
+    return `${STORYBOARD_TITLE_PREFIX}${maxIndex + 1}`;
+}

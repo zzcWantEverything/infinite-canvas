@@ -54,7 +54,7 @@ import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, reconcileNodePromptsOnReferenceChange, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { BATCH_DROP_COL_GAP, layoutBatchNodesGrid } from "@/lib/canvas/canvas-batch-layout";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
-import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
+import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, isDefaultVideoNodeTitle, nextVideoStoryboardTitle, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, getConnectionTargetAnchor, getGroupWrapRect, normalizeConnection, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
 import {
     audioExtension,
@@ -1121,7 +1121,8 @@ function InfiniteCanvasPage() {
     const createConnectedNode = useCallback(
         (type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio, pending: PendingConnectionCreate) => {
             const metadata = type === CanvasNodeType.Config ? { model: effectiveConfig.imageModel || effectiveConfig.model, size: effectiveConfig.size, count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count) } : undefined;
-            const newNode = createCanvasNode(type, pending.position, metadata);
+            const createdNode = createCanvasNode(type, pending.position, metadata);
+            const newNode = type === CanvasNodeType.Video ? { ...createdNode, title: nextVideoStoryboardTitle(nodesRef.current) } : createdNode;
             const connection = normalizeConnection(pending.connection.nodeId, newNode.id, [...nodesRef.current, newNode], pending.connection.handleType);
             if (!connection) {
                 message.warning(t("canvas.projectPage.configConnection"));
@@ -1376,7 +1377,8 @@ function InfiniteCanvasPage() {
                           count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count),
                       }
                     : undefined;
-            const newNode = createCanvasNode(type, targetPosition, configMetadata);
+            const createdNode = createCanvasNode(type, targetPosition, configMetadata);
+            const newNode = type === CanvasNodeType.Video ? { ...createdNode, title: nextVideoStoryboardTitle(nodesRef.current) } : createdNode;
 
             setNodes((prev) => [...prev, newNode]);
             setSelectedNodeIds(new Set([newNode.id]));
@@ -1624,7 +1626,7 @@ function InfiniteCanvasPage() {
         const next: CanvasNodeData = {
             ...source,
             id,
-            title: `${source.title} Copy`,
+            title: source.type === CanvasNodeType.Video ? nextVideoStoryboardTitle(nodesRef.current) : `${source.title} Copy`,
             position: { x: source.position.x + 36, y: source.position.y + 36 },
             // metadata 要与原节点分开，否则改副本配置会连带改到原件；
             // copiedFrom 让副本在重新生成时把结果覆盖到自己身上（见 handleGenerateNode 的视频分支）。
@@ -1675,13 +1677,20 @@ function InfiniteCanvasPage() {
         const dx = center.x - (bounds.left + bounds.right) / 2;
         const dy = center.y - (bounds.top + bounds.bottom) / 2;
         const idMap = new Map<string, string>();
+        const allocatedNodes: CanvasNodeData[] = [...nodesRef.current];
         const nextNodes = clipboard.nodes.map((node, index) => {
             const id = `${node.type}-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`;
             idMap.set(node.id, id);
-            return {
+            const nextTitle =
+                node.type === CanvasNodeType.Video
+                    ? nextVideoStoryboardTitle(allocatedNodes)
+                    : node.title.endsWith(" Copy")
+                      ? node.title
+                      : `${node.title} Copy`;
+            const pasted: CanvasNodeData = {
                 ...node,
                 id,
-                title: node.title.endsWith(" Copy") ? node.title : `${node.title} Copy`,
+                title: nextTitle,
                 position: {
                     x: node.position.x + dx,
                     y: node.position.y + dy,
@@ -1689,6 +1698,8 @@ function InfiniteCanvasPage() {
                 // 粘贴出来的同样是副本：重新生成时覆盖自己，不再往下游派生节点。
                 metadata: { ...(node.metadata || {}), copiedFrom: node.id },
             };
+            allocatedNodes.push(pasted);
+            return pasted;
         });
 
         const pastedNodes = nextNodes.map((node) => {
@@ -3397,10 +3408,16 @@ function InfiniteCanvasPage() {
                     const writeBackToSelf = isEmptyVideoNode || isCopiedVideoNode;
                     const videoId = writeBackToSelf ? nodeId : nanoid();
                     const parent = sourceNode?.position || { x: 0, y: 0 };
+                    const existingTitle = sourceNode?.title?.trim() || "";
+                    const videoTitle = writeBackToSelf
+                        ? isDefaultVideoNodeTitle(existingTitle)
+                            ? nextVideoStoryboardTitle(nodesRef.current, nodeId)
+                            : existingTitle
+                        : nextVideoStoryboardTitle(nodesRef.current);
                     const videoNode: CanvasNodeData = {
                         id: videoId,
                         type: CanvasNodeType.Video,
-                        title: effectivePrompt.slice(0, 32) || "Generated Video",
+                        title: videoTitle,
                         position: writeBackToSelf && sourceNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y },
                         width: writeBackToSelf && sourceNode ? sourceNode.width : spec.width,
                         height: writeBackToSelf && sourceNode ? sourceNode.height : spec.height,
