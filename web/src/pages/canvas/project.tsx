@@ -239,6 +239,13 @@ function notifyGenerationFailure(notice: { error: (content: string) => void; war
     else notice.error(errorDetails);
 }
 
+function buildCanvasNodeDownloadBaseName(node: CanvasNodeData, fallback: string): string {
+    const rawTitle = (node.title?.trim() || node.metadata?.prompt?.trim().slice(0, 16) || fallback)
+        .replace(/[\\/:*?"<>|]/g, "_")
+        .trim();
+    return rawTitle || fallback;
+}
+
 export default function CanvasPage() {
     const [mounted, setMounted] = useState(false);
 
@@ -342,6 +349,7 @@ function InfiniteCanvasPage() {
     const [isMiniMapOpen, setIsMiniMapOpen] = useState(false);
     const [backgroundMode, setBackgroundMode] = useState<CanvasBackgroundMode>("lines");
     const [showImageInfo, setShowImageInfo] = useState(false);
+    const [showAllConnections, setShowAllConnections] = useState(false);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [batchDownloadItems, setBatchDownloadItems] = useState<BatchDownloadItem[] | null>(null);
@@ -1193,6 +1201,13 @@ function InfiniteCanvasPage() {
     const visibleConnections = useMemo(
         () =>
             connections.flatMap((connection) => {
+                const isRelatedToSelection =
+                    selectedNodeIds.has(connection.fromNodeId) ||
+                    selectedNodeIds.has(connection.toNodeId) ||
+                    selectedConnectionId === connection.id ||
+                    Boolean(connectingParams && (connection.fromNodeId === connectingParams.nodeId || connection.toNodeId === connectingParams.nodeId)) ||
+                    Boolean(referencePickerNodeId && (connection.fromNodeId === referencePickerNodeId || connection.toNodeId === referencePickerNodeId));
+                if (!showAllConnections && !isRelatedToSelection) return [];
                 const from = nodeById.get(connection.fromNodeId);
                 const to = nodeById.get(connection.toNodeId);
                 if (!from || !to) return [];
@@ -1205,7 +1220,7 @@ function InfiniteCanvasPage() {
                     Math.max(startX + curvature, endX) > viewBounds.left && Math.min(startX, endX - curvature) < viewBounds.right && Math.max(startY, endY) > viewBounds.top && Math.min(startY, endY) < viewBounds.bottom;
                 return inView ? [{ connection, from, to }] : [];
             }),
-        [connections, nodeById, viewBounds],
+        [connectingParams, connections, nodeById, referencePickerNodeId, selectedConnectionId, selectedNodeIds, showAllConnections, viewBounds],
     );
     // The toolbar follows a single selected node selected by click, creation, marquee, or keyboard.
     // It stays hidden for multi-selection and while isNodeDragging is true.
@@ -1237,10 +1252,7 @@ function InfiniteCanvasPage() {
         const items: BatchDownloadItem[] = selectedDownloadableVideos.map((node, index) => {
             const storageKey = node.metadata?.storageKey || "";
             const fallbackContent = node.metadata?.content || "";
-            const rawTitle = (node.title?.trim() || node.metadata?.prompt?.trim().slice(0, 16) || `video-${index + 1}`)
-                .replace(/[\\/:*?"<>|]/g, "_")
-                .trim();
-            const baseName = rawTitle || `video-${index + 1}`;
+            const baseName = buildCanvasNodeDownloadBaseName(node, `video-${index + 1}`);
             const initialExt = extensionFromMimeOrUrl(node.metadata?.mimeType || "video/mp4", fallbackContent, "video");
             return {
                 id: node.id,
@@ -2528,16 +2540,100 @@ function InfiniteCanvasPage() {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? applyNodeConfigPatch(node, patch) : node)));
     }, []);
 
-    const downloadNodeImage = useCallback((node: CanvasNodeData) => {
-        if ((node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) || !node.metadata?.content) return;
-        saveAs(node.metadata.content, `canvas-${node.type}-${node.id}.${node.type === CanvasNodeType.Video ? "mp4" : node.type === CanvasNodeType.Audio ? audioExtension(node.metadata.mimeType) : imageExtension(node.metadata.content)}`);
-    }, []);
+    const downloadMediaWithFilename = useCallback(
+        async ({
+            content,
+            storageKey,
+            mimeType,
+            kind,
+            baseName,
+            loadingKey,
+        }: {
+            content: string;
+            storageKey?: string;
+            mimeType?: string;
+            kind: "image" | "video" | "audio";
+            baseName: string;
+            loadingKey: string;
+        }) => {
+            const fallbackExt =
+                kind === "video"
+                    ? extensionFromMimeOrUrl(mimeType || "video/mp4", content, "video")
+                    : kind === "audio"
+                      ? audioExtension(mimeType)
+                      : imageExtension(content);
 
-    const downloadBatchImage = useCallback((node: CanvasNodeData, imageId: string) => {
-        const image = node.metadata?.images?.find((item) => item.id === imageId);
-        if (!image?.content) return;
-        saveAs(image.content, `canvas-image-${node.id}-${image.id}.${imageExtension(image.content)}`);
-    }, []);
+            if (content.startsWith("data:") || content.startsWith("blob:")) {
+                saveAs(content, `${baseName}.${fallbackExt}`);
+                return;
+            }
+
+            if (storageKey && !storageKey.startsWith("media/")) {
+                try {
+                    const localBlob = await getMediaBlob(storageKey);
+                    if (localBlob?.size) {
+                        const ext = extensionFromMimeOrUrl(localBlob.type || mimeType || "", content, kind);
+                        saveAs(localBlob, `${baseName}.${ext}`);
+                        return;
+                    }
+                } catch {
+                    // fall through to URL fetch
+                }
+            }
+
+            message.loading({ content: t("batchDownload.statusDownloading"), key: loadingKey, duration: 0 });
+            try {
+                const mediaUrl = (await resolveMediaUrl(storageKey || undefined, content)) || content;
+                const blob = await fetchMediaBlob(mediaUrl);
+                const ext = extensionFromMimeOrUrl(blob.type || mimeType || "", mediaUrl, kind);
+                saveAs(blob, `${baseName}.${ext}`);
+            } catch {
+                if (content) saveAs(content, `${baseName}.${fallbackExt}`);
+            } finally {
+                message.destroy(loadingKey);
+            }
+        },
+        [message, t],
+    );
+
+    const downloadNodeImage = useCallback(
+        (node: CanvasNodeData) => {
+            if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) return;
+            const content = node.metadata?.content || "";
+            const storageKey = node.metadata?.storageKey || "";
+            if (!content && !storageKey) return;
+            const kind = node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image";
+            const baseName = buildCanvasNodeDownloadBaseName(node, `canvas-${node.type}-${node.id}`);
+            void downloadMediaWithFilename({
+                content,
+                storageKey,
+                mimeType: node.metadata?.mimeType,
+                kind,
+                baseName,
+                loadingKey: `download-node-${node.id}`,
+            });
+        },
+        [downloadMediaWithFilename],
+    );
+
+    const downloadBatchImage = useCallback(
+        (node: CanvasNodeData, imageId: string) => {
+            const images = node.metadata?.images || [];
+            const imgIndex = images.findIndex((item) => item.id === imageId);
+            const image = imgIndex >= 0 ? images[imgIndex] : undefined;
+            if (!image?.content && !image?.storageKey) return;
+            const base = buildCanvasNodeDownloadBaseName(node, `canvas-image-${node.id}`);
+            const baseName = images.length > 1 ? `${base}-${imgIndex + 1}` : base;
+            void downloadMediaWithFilename({
+                content: image.content || "",
+                storageKey: image.storageKey,
+                kind: "image",
+                baseName,
+                loadingKey: `download-batch-${node.id}-${image.id}`,
+            });
+        },
+        [downloadMediaWithFilename],
+    );
 
     const captureVideoNodeFrame = useCallback(
         async (nodeId: string, position: VideoFramePosition) => {
@@ -4011,7 +4107,12 @@ function InfiniteCanvasPage() {
                                 connection={connection}
                                 from={from}
                                 to={to}
-                                active={selectedConnectionId === connection.id || relatedHighlight.connectionIds.has(connection.id)}
+                                active={
+                                    selectedConnectionId === connection.id ||
+                                    selectedNodeIds.has(connection.fromNodeId) ||
+                                    selectedNodeIds.has(connection.toNodeId) ||
+                                    (showAllConnections && relatedHighlight.connectionIds.has(connection.id))
+                                }
                                 onSelect={() => {
                                     setSelectedConnectionId(connection.id);
                                     setSelectedNodeIds(new Set());
@@ -4166,6 +4267,7 @@ function InfiniteCanvasPage() {
                     canRedo={historyState.canRedo}
                     backgroundMode={backgroundMode}
                     showImageInfo={showImageInfo}
+                    showAllConnections={showAllConnections}
                     onAddImage={() => createNode(CanvasNodeType.Image)}
                     onAddVideo={() => createNode(CanvasNodeType.Video)}
                     onAddAudio={() => createNode(CanvasNodeType.Audio)}
@@ -4181,6 +4283,7 @@ function InfiniteCanvasPage() {
                     onCanvasToolChange={setCanvasTool}
                     onBackgroundModeChange={setBackgroundMode}
                     onShowImageInfoChange={setShowImageInfo}
+                    onShowAllConnectionsChange={setShowAllConnections}
                 />
 
                 {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
