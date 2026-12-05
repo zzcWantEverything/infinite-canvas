@@ -1,7 +1,7 @@
 import { getNodeSpec, NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { computeVideoSize, inferVideoRatio } from "@/lib/media-size";
-import { videoModelDefaultResolution } from "@/config/video-models";
+import { defaultVideoRatioForModel, videoModelCapability, videoModelDefaultResolution } from "@/config/video-models";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { UploadedImage } from "@/services/image-storage";
 import type { UploadedFile } from "@/services/file-storage";
@@ -71,14 +71,18 @@ export function applyNodeConfigPatch(node: CanvasNodeData, patch: Partial<Canvas
     if (node.type === CanvasNodeType.Video && typeof safePatch.model === "string" && safePatch.vquality === undefined) {
         const bare = safePatch.model.includes("::") ? safePatch.model.slice(safePatch.model.indexOf("::") + 2) : safePatch.model;
         const preferred = videoModelDefaultResolution(bare);
+        const cap = videoModelCapability(bare);
+        const rawRatio = inferVideoRatio(safePatch.size || node.metadata?.size || defaultVideoRatioForModel(bare));
+        const ratio = cap && cap.ratios.length && !cap.ratios.includes(rawRatio) ? defaultVideoRatioForModel(bare) : rawRatio;
         if (preferred) {
-            const ratio = inferVideoRatio(safePatch.size || node.metadata?.size || "auto");
             safePatch.vquality = preferred;
             safePatch.size = computeVideoSize(preferred, ratio);
+        } else if (safePatch.size === undefined && node.metadata?.size && cap && cap.ratios.length && !cap.ratios.includes(rawRatio)) {
+            safePatch.size = computeVideoSize(node.metadata?.vquality || "720", ratio);
         }
     }
     const next = { ...node, metadata: { ...node.metadata, ...safePatch } };
     const spec = node.type === CanvasNodeType.Video ? NODE_DEFAULT_SIZE[CanvasNodeType.Video] : NODE_DEFAULT_SIZE[CanvasNodeType.Image];
-    const size = typeof safePatch.size === "string" && !node.metadata?.content ? nodeSizeFromRatio(safePatch.size, spec.width, spec.height) : null;
+    const size = typeof patch?.size === "string" && !node.metadata?.content ? nodeSizeFromRatio(patch.size, spec.width, spec.height) : null;
     return size && (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video) ? { ...next, ...size, position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 } } : next;
 }

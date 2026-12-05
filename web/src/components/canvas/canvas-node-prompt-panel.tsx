@@ -1,18 +1,21 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowUp, LoaderCircle, Maximize2, RefreshCw, Square } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowUp, LoaderCircle, Maximize2, RefreshCw, Settings2, Square } from "lucide-react";
 import { App, Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
 import { ContentSafetyHint } from "@/components/content-safety-notice";
-import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/components/video-settings-panel";
+import { defaultVideoRatioForModel, defaultVideoSecondsForModel, videoModelCapability, videoModelDefaultResolution } from "@/config/video-models";
+import { computeVideoSize } from "@/lib/media-size";
+import { modelCatalogVersion, subscribeModelCatalog } from "@/services/api/model-catalog";
+import { defaultConfig, modelOptionName, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasAutoMentionBar } from "./canvas-auto-mention-bar";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
-import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
 import { applyAutoMentionReplacements, type AutoMentionAnalysis } from "@/lib/canvas/canvas-prompt-auto-mention";
@@ -46,8 +49,11 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const catalogVersion = useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion, modelCatalogVersion);
+    void catalogVersion;
     const mode = modeOverride ?? defaultMode(node.type);
     const config = buildNodeConfig(globalConfig, node, mode);
+    const videoCapability = mode === "video" ? videoModelCapability(modelOptionName(config.videoModel || config.model)) : null;
     // 视频任务还在后台跑（本地已经不在 await）时，按钮必须变成「查询进度」：
     // 否则用户以为没反应，点一下就重新提交，上游多一个任务、多扣一次费。
     const backgroundTask = !isRunning && mode === "video" && Boolean(node.metadata?.videoTaskId) && !node.metadata?.content;
@@ -57,6 +63,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const externalPrompt = node.metadata?.composerContent ?? node.metadata?.prompt ?? "";
     const [prompt, setPrompt] = useState(externalPrompt);
     const [expanded, setExpanded] = useState(false);
+    const [videoSettingsOpen, setVideoSettingsOpen] = useState(true);
     const lastNodeIdRef = useRef(node.id);
     const lastExternalPromptRef = useRef(externalPrompt);
 
@@ -69,6 +76,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
         lastExternalPromptRef.current = externalPrompt;
         if (switchedNode) {
             setPrompt(externalPrompt);
+            setVideoSettingsOpen(true);
             return;
         }
         if (externalChanged && !isRunning && node.metadata?.status !== "loading") {
@@ -121,102 +129,139 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     return (
         <div
             data-canvas-no-zoom
-            className="rounded-2xl border p-3 shadow-2xl backdrop-blur"
-            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            className="flex flex-col gap-2.5"
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
         >
-            <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
-            <CanvasPromptChipInput
-                value={prompt}
-                references={mentionReferences}
-                onChange={updatePrompt}
-                onSubmit={submit}
-                className="thin-scrollbar h-40 w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
-                style={{ background: "transparent", color: theme.node.text }}
-                placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
-            />
-            <CanvasAutoMentionBar
-                prompt={prompt}
-                currentNodeId={node.id}
-                nodes={nodes}
-                connectedNodes={connectedNodes}
-                onConfirm={handleConfirmAutoMentions}
-                compact
-            />
-            <ContentSafetyHint compact className="mt-1.5" style={{ color: theme.node.muted }} />
+            <div
+                className="rounded-2xl border p-3 shadow-2xl backdrop-blur"
+                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            >
+                <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
+                <CanvasPromptChipInput
+                    value={prompt}
+                    references={mentionReferences}
+                    onChange={updatePrompt}
+                    onSubmit={submit}
+                    className="thin-scrollbar h-40 w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
+                    style={{ background: "transparent", color: theme.node.text }}
+                    placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
+                />
+                <CanvasAutoMentionBar
+                    prompt={prompt}
+                    currentNodeId={node.id}
+                    nodes={nodes}
+                    connectedNodes={connectedNodes}
+                    onConfirm={handleConfirmAutoMentions}
+                    compact
+                />
+                <ContentSafetyHint compact className="mt-1.5" style={{ color: theme.node.muted }} />
 
-            <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                    <Tooltip title={t("canvas.promptPanel.expandEditor")}>
-                        <Button type="text" className="!h-8 !w-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !p-0" style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={openExpandedEditor} aria-label={t("canvas.promptPanel.expandEditor")} />
-                    </Tooltip>
-                    {mode === "image" ? (
-                        <>
-                            <ModelPicker config={config} value={node.metadata?.model || config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasImageSettingsPopover
-                                config={config}
-                                placement="topLeft"
-                                buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3"
-                                onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}
-                                onMissingConfig={() => openConfigDialog(true)}
-                                onOpenChange={onImageSettingsOpenChange}
-                            />
-                        </>
-                    ) : mode === "video" ? (
-                        <>
-                            <ModelPicker config={config} value={node.metadata?.model || config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasVideoSettingsPopover config={config} buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
-                        </>
-                    ) : mode === "audio" ? (
-                        <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasAudioSettingsPopover config={config} buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
-                        </>
+                <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                        <Tooltip title={t("canvas.promptPanel.expandEditor")}>
+                            <Button type="text" className="!h-8 !w-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !p-0" style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={openExpandedEditor} aria-label={t("canvas.promptPanel.expandEditor")} />
+                        </Tooltip>
+                        {mode === "image" ? (
+                            <>
+                                <ModelPicker config={config} value={node.metadata?.model || config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                                <CanvasImageSettingsPopover
+                                    config={config}
+                                    placement="topLeft"
+                                    buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3"
+                                    onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}
+                                    onMissingConfig={() => openConfigDialog(true)}
+                                    onOpenChange={onImageSettingsOpenChange}
+                                />
+                            </>
+                        ) : mode === "video" ? (
+                            <>
+                                <ModelPicker config={config} value={node.metadata?.model || config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                                <Button
+                                    size="small"
+                                    type="text"
+                                    className="!h-10 !max-w-[220px] !justify-start !rounded-full !border !px-3"
+                                    style={{
+                                        background: theme.node.fill,
+                                        color: theme.node.text,
+                                        borderColor: videoSettingsOpen ? theme.node.text : "transparent",
+                                    }}
+                                    icon={<Settings2 className="size-3.5" />}
+                                    onClick={() => setVideoSettingsOpen((current) => !current)}
+                                >
+                                    <span className="truncate">
+                                        {videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)} · {videoSecondsLabel(config.videoSeconds, videoCapability)}
+                                        {videoCapability ? null : ` · ${videoModeLabel(config.videoMode)}`}
+                                    </span>
+                                </Button>
+                            </>
+                        ) : mode === "audio" ? (
+                            <>
+                                <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                                <CanvasAudioSettingsPopover config={config} buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
+                            </>
+                        ) : (
+                            <>
+                                <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                                <CanvasTextSettingsPopover config={config} count={node.metadata?.textCount || 1} onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} />
+                            </>
+                        )}
+                    </div>
+                    {backgroundTask ? (
+                        <Button
+                            type="primary"
+                            className="!h-10 shrink-0 !rounded-full !px-3"
+                            onClick={() => onQueryTask?.(node.id)}
+                            title={t("canvas.node.queryTaskStillRunning")}
+                            aria-label={t("canvas.node.queryTask")}
+                        >
+                            <span className="flex items-center gap-1.5">
+                                <RefreshCw className="size-4" />
+                                <span className="text-xs font-medium">{t("canvas.node.queryTask")}</span>
+                            </span>
+                        </Button>
                     ) : (
-                        <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasTextSettingsPopover config={config} count={node.metadata?.textCount || 1} onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} />
-                        </>
+                        <Button
+                            type="primary"
+                            className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
+                            danger={isRunning}
+                            disabled={!isRunning && !prompt.trim()}
+                            onClick={() => (isRunning ? onStop(node.id) : submit())}
+                            aria-label={t(isRunning ? "canvas.promptPanel.stopGeneration" : "canvas.promptPanel.generate")}
+                        >
+                            <span className="flex items-center gap-1.5">
+                                {isRunning ? (
+                                    <>
+                                        <LoaderCircle className="size-4 animate-spin" />
+                                        <Square className="size-3.5 fill-current" />
+                                        <span className="text-xs font-medium">{t("canvas.promptPanel.stop")}</span>
+                                    </>
+                                ) : (
+                                    <ArrowUp className="size-4" />
+                                )}
+                            </span>
+                        </Button>
                     )}
                 </div>
-                {backgroundTask ? (
-                    <Button
-                        type="primary"
-                        className="!h-10 shrink-0 !rounded-full !px-3"
-                        onClick={() => onQueryTask?.(node.id)}
-                        title={t("canvas.node.queryTaskStillRunning")}
-                        aria-label={t("canvas.node.queryTask")}
-                    >
-                        <span className="flex items-center gap-1.5">
-                            <RefreshCw className="size-4" />
-                            <span className="text-xs font-medium">{t("canvas.node.queryTask")}</span>
-                        </span>
-                    </Button>
-                ) : (
-                    <Button
-                        type="primary"
-                        className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
-                        danger={isRunning}
-                        disabled={!isRunning && !prompt.trim()}
-                        onClick={() => (isRunning ? onStop(node.id) : submit())}
-                        aria-label={t(isRunning ? "canvas.promptPanel.stopGeneration" : "canvas.promptPanel.generate")}
-                    >
-                        <span className="flex items-center gap-1.5">
-                            {isRunning ? (
-                                <>
-                                    <LoaderCircle className="size-4 animate-spin" />
-                                    <Square className="size-3.5 fill-current" />
-                                    <span className="text-xs font-medium">{t("canvas.promptPanel.stop")}</span>
-                                </>
-                            ) : (
-                                <ArrowUp className="size-4" />
-                            )}
-                        </span>
-                    </Button>
-                )}
             </div>
+
+            {mode === "video" && videoSettingsOpen ? (
+                <div
+                    className="rounded-2xl border p-3.5 shadow-2xl backdrop-blur"
+                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                >
+                    <VideoSettingsPanel
+                        config={config}
+                        onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))}
+                        theme={theme}
+                        showTitle={false}
+                        layout="wide"
+                        className="space-y-3"
+                    />
+                </div>
+            ) : null}
+
             <Modal title={t("canvas.promptPanel.editorTitle")} open={expanded} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
                     <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} />
@@ -254,16 +299,31 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
     // 服务器目录里的图片模型（miniKey 等）不在 config.channels 里，会被判成不可用而退回默认，
     // 表现出来就是「选了不回显，生成还是旧模型」。
     const imageModel = mode === "image" && node.metadata?.model ? node.metadata.model : undefined;
+    const resolvedModel = imageModel || resolveModelForCapability(globalConfig, node.metadata?.model, mode);
+    const effectiveVideoModel = modelOptionName(videoModel || resolvedModel);
+    const vquality =
+        node.metadata?.vquality ||
+        (mode === "video" ? videoModelDefaultResolution(effectiveVideoModel) : undefined) ||
+        globalConfig.vquality ||
+        defaultConfig.vquality;
+    const defaultSize =
+        mode === "video"
+            ? computeVideoSize(vquality, defaultVideoRatioForModel(effectiveVideoModel))
+            : globalConfig.size || defaultConfig.size;
+    const defaultSeconds =
+        mode === "video"
+            ? defaultVideoSecondsForModel(effectiveVideoModel)
+            : globalConfig.videoSeconds || defaultConfig.videoSeconds;
     return {
         ...globalConfig,
-        model: imageModel || resolveModelForCapability(globalConfig, node.metadata?.model, mode),
+        model: resolvedModel,
         videoModel,
         reasoningEffort: node.metadata?.reasoningEffort || globalConfig.reasoningEffort || defaultConfig.reasoningEffort,
         quality: node.metadata?.quality || globalConfig.quality || defaultConfig.quality,
-        size: node.metadata?.size || globalConfig.size || defaultConfig.size,
+        size: node.metadata?.size || defaultSize,
         background: node.metadata?.background ?? globalConfig.background ?? defaultConfig.background,
-        videoSeconds: node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,
-        vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,
+        videoSeconds: node.metadata?.seconds || defaultSeconds,
+        vquality,
         videoGenerateAudio: node.metadata?.generateAudio || globalConfig.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node.metadata?.watermark || globalConfig.videoWatermark || defaultConfig.videoWatermark,
         videoMode: node.metadata?.videoMode || globalConfig.videoMode || defaultConfig.videoMode,

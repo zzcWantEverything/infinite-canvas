@@ -11,7 +11,7 @@
 // 加新上游模型不需要改这里，只要后端插件/后台能力声明写好，前端就能渲染。
 // 价格目前仍只来自内置表：目录只带计费方式与示例用量，不带金额。
 import { catalogVariant, type CatalogCapability, type CatalogVariant } from "@/services/api/model-catalog";
-import { videoRatioOptions } from "@/lib/media-size";
+import { VIDEO_SECONDS_MAX, videoRatioOptions } from "@/lib/media-size";
 
 export type VideoProtocol = "ark" | "openai" | "qora";
 
@@ -144,6 +144,21 @@ export function videoModelDefaultResolution(model: string): string | undefined {
         if (cap && cap.resolutions.length > 1) return cap.resolutions[0];
     }
     return undefined;
+}
+
+export const DEFAULT_VIDEO_RATIO = "9:16";
+
+export function defaultVideoRatioForModel(model: string): string {
+    const capability = videoModelCapability(model);
+    if (!capability || !capability.ratios.length || capability.ratios.includes(DEFAULT_VIDEO_RATIO)) {
+        return DEFAULT_VIDEO_RATIO;
+    }
+    return capability.ratios[0];
+}
+
+export function defaultVideoSecondsForModel(model: string): string {
+    const capability = videoModelCapability(model);
+    return String(capability ? capability.seconds.max : VIDEO_SECONDS_MAX);
 }
 
 export function videoModelCapability(model: string): VideoModelCapability | null {
