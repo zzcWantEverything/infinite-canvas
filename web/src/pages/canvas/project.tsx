@@ -218,7 +218,12 @@ function staticizeNodeMetadata(metadata?: CanvasNodeData["metadata"]): CanvasNod
 }
 
 function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: CanvasNodeData["metadata"] = {}): CanvasNodeData {
-    const videoSize = nodeSizeByWidth(video.width || item.width, video.height || item.height);
+    const requestedSize = extra.size || item.metadata?.size || "";
+    const videoSize =
+        video.width && video.height
+            ? nodeSizeByWidth(video.width, video.height)
+            : nodeSizeFromRatio(requestedSize, NODE_DEFAULT_SIZE[CanvasNodeType.Video].width, NODE_DEFAULT_SIZE[CanvasNodeType.Video].height) ||
+              nodeSizeByWidth(item.width, item.height);
     return {
         ...item,
         width: videoSize.width,
@@ -3418,9 +3423,15 @@ function InfiniteCanvasPage() {
                         id: videoId,
                         type: CanvasNodeType.Video,
                         title: videoTitle,
-                        position: writeBackToSelf && sourceNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y },
-                        width: writeBackToSelf && sourceNode ? sourceNode.width : spec.width,
-                        height: writeBackToSelf && sourceNode ? sourceNode.height : spec.height,
+                        position:
+                            writeBackToSelf && sourceNode
+                                ? {
+                                      x: sourceNode.position.x + sourceNode.width / 2 - spec.width / 2,
+                                      y: sourceNode.position.y + sourceNode.height / 2 - spec.height / 2,
+                                  }
+                                : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y },
+                        width: spec.width,
+                        height: spec.height,
                         metadata: {
                             prompt: effectivePrompt,
                             status: NODE_STATUS_LOADING,

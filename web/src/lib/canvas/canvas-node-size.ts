@@ -14,6 +14,7 @@ export function fitNodeSize(width: number, height: number, maxWidth = 640, maxHe
  */
 export const MEDIA_NODE_WIDTH = NODE_MIN_WIDTH;
 export const MEDIA_NODE_DEFAULT_HEIGHT = Math.round((MEDIA_NODE_WIDTH * 9) / 16);
+export const VIDEO_NODE_DEFAULT_HEIGHT = Math.round((MEDIA_NODE_WIDTH * 16) / 9);
 export const MEDIA_NODE_MAX_WIDTH = 480;
 /** 极端长图/竖图的高度上限，超过就等比缩窄，避免出现比屏幕还高的节点。 */
 export const MEDIA_NODE_MAX_HEIGHT = 480;
