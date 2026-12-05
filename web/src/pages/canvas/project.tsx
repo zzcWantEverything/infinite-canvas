@@ -1237,10 +1237,10 @@ function InfiniteCanvasPage() {
         const items: BatchDownloadItem[] = selectedDownloadableVideos.map((node, index) => {
             const storageKey = node.metadata?.storageKey || "";
             const fallbackContent = node.metadata?.content || "";
-            const rawTitle = (node.title || node.metadata?.prompt?.slice(0, 16) || `video-${index + 1}`)
+            const rawTitle = (node.title?.trim() || node.metadata?.prompt?.trim().slice(0, 16) || `video-${index + 1}`)
                 .replace(/[\\/:*?"<>|]/g, "_")
                 .trim();
-            const baseName = `${String(index + 1).padStart(2, "0")}-${rawTitle || "video"}`;
+            const baseName = rawTitle || `video-${index + 1}`;
             const initialExt = extensionFromMimeOrUrl(node.metadata?.mimeType || "video/mp4", fallbackContent, "video");
             return {
                 id: node.id,
