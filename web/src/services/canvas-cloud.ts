@@ -319,15 +319,18 @@ async function backfillSingleLocalKey(localKey: string, userId: number): Promise
                 void seedCloudImageCache(objectKey, blob, localKey);
                 return objectKey;
             } else {
-                const { getMediaBlob } = await import("@/services/file-storage");
+                const { getMediaBlob, seedCloudVideoPreview } = await import("@/services/file-storage");
                 blob = await getMediaBlob(localKey);
+                if (!blob || blob.size <= 0 || currentCloudUserId() !== userId) return null;
+                const { kind, mimeType } = normalizeCloudMedia(localKey, blob);
+                const objectKey = await uploadToCloud(blob, kind, mimeType, { local_key: localKey });
+                if (!isOwnedObjectKey(objectKey, userId) || currentCloudUserId() !== userId) return null;
+                await recordObjectKey(localKey, objectKey, userId);
+                if (kind === "video") {
+                    void seedCloudVideoPreview(objectKey, blob, localKey);
+                }
+                return objectKey;
             }
-            if (!blob || blob.size <= 0 || currentCloudUserId() !== userId) return null;
-            const { kind, mimeType } = normalizeCloudMedia(localKey, blob);
-            const objectKey = await uploadToCloud(blob, kind, mimeType, { local_key: localKey });
-            if (!isOwnedObjectKey(objectKey, userId) || currentCloudUserId() !== userId) return null;
-            await recordObjectKey(localKey, objectKey, userId);
-            return objectKey;
         } catch {
             return null;
         } finally {

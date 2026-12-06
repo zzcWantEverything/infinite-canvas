@@ -19,9 +19,28 @@ const VIDEO_PREVIEW_VERSION = 1;
 const VIDEO_PREVIEW_MAX_EDGE = 480;
 const VIDEO_PREVIEW_TIMEOUT_MS = 15_000;
 const TASK_VIDEO_PREVIEW_MAX_ITEMS = 240;
+const VIDEO_POSTER_CONCURRENCY = 3;
 
 type StoredVideoPreview = { version: number; blob?: Blob };
 type StoredTaskVideoPreview = { version: number; blob: Blob; updatedAt: number };
+type VideoPosterWaiter = {
+    resolve: (url: string | null) => void;
+    signal?: AbortSignal;
+    onAbort?: () => void;
+};
+type VideoPosterQueueEntry = {
+    key: string;
+    storageKey?: string;
+    url: string;
+    started: boolean;
+    controller: AbortController;
+    waiters: Set<VideoPosterWaiter>;
+};
+
+const videoPosterFailed = new Set<string>();
+const videoPosterQueueByKey = new Map<string, VideoPosterQueueEntry>();
+const videoPosterPendingQueue: VideoPosterQueueEntry[] = [];
+let videoPosterActiveCount = 0;
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
     const blob = typeof input === "string" ? await (await fetch(withLocalProxy(input))).blob() : input;
@@ -30,6 +49,9 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file"): Pr
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     const meta = blob.type.startsWith("video/") ? await readVideoMeta(url) : blob.type.startsWith("audio/") ? await readAudioMeta(url) : {};
+    if (blob.type.startsWith("video/")) {
+        void seedLocalVideoPreview(storageKey, url);
+    }
     // 云端同步是 fire-and-forget：本地 blob 已经秒回显，上传在后台进行，失败静默。
     // 但要登记成「进行中的上传」，推送画布文档前会等它落地，否则会存成本地键。
     trackCloudUpload(syncMediaToCloud(storageKey, blob, prefix, meta));
@@ -84,10 +106,243 @@ export async function setMediaBlob(storageKey: string, blob: Blob) {
 }
 
 async function deleteVideoPreview(key: string) {
+    videoPosterFailed.delete(key);
     const url = videoPreviewUrls.get(key);
     if (url) URL.revokeObjectURL(url);
     videoPreviewUrls.delete(key);
     await videoPreviewStore.removeItem(key).catch(() => undefined);
+}
+
+export function videoPosterCacheKey(storageKey?: string, videoUrl?: string): string {
+    const trimmedKey = storageKey?.trim();
+    if (trimmedKey) return trimmedKey;
+    const trimmedUrl = videoUrl?.trim();
+    if (!trimmedUrl) return "";
+    if (/^https?:\/\//i.test(trimmedUrl)) {
+        return trimmedUrl.split(/[?#]/, 1)[0] || trimmedUrl;
+    }
+    return trimmedUrl;
+}
+
+export function getCachedVideoPreviewUrlSync(cacheKey: string): string | null {
+    return cacheKey ? (videoPreviewUrls.get(cacheKey) ?? null) : null;
+}
+
+export async function getStoredVideoPreviewUrl(storageKey: string): Promise<string | null> {
+    if (!storageKey) return null;
+    const cached = videoPreviewUrls.get(storageKey);
+    if (cached) return cached;
+    const stored = await videoPreviewStore.getItem<StoredVideoPreview>(storageKey).catch(() => null);
+    if (stored?.version === VIDEO_PREVIEW_VERSION && stored.blob) {
+        const existing = videoPreviewUrls.get(storageKey);
+        if (existing) return existing;
+        const url = URL.createObjectURL(stored.blob);
+        videoPreviewUrls.set(storageKey, url);
+        return url;
+    }
+    return null;
+}
+
+async function cacheVideoPreviewBlob(cacheKey: string, blob: Blob, storageKey?: string): Promise<string> {
+    const existing = videoPreviewUrls.get(cacheKey);
+    const posterUrl = existing || URL.createObjectURL(blob);
+    if (!existing) videoPreviewUrls.set(cacheKey, posterUrl);
+    if (storageKey) {
+        if (storageKey !== cacheKey && !videoPreviewUrls.has(storageKey)) {
+            videoPreviewUrls.set(storageKey, posterUrl);
+        }
+        await videoPreviewStore.setItem<StoredVideoPreview>(storageKey, { version: VIDEO_PREVIEW_VERSION, blob }).catch(() => undefined);
+    }
+    return posterUrl;
+}
+
+function pumpVideoPosterQueue() {
+    while (videoPosterActiveCount < VIDEO_POSTER_CONCURRENCY && videoPosterPendingQueue.length > 0) {
+        const entry = videoPosterPendingQueue.shift()!;
+        if (entry.waiters.size === 0) {
+            if (videoPosterQueueByKey.get(entry.key) === entry) {
+                videoPosterQueueByKey.delete(entry.key);
+            }
+            continue;
+        }
+        entry.started = true;
+        videoPosterActiveCount += 1;
+        void (async () => {
+            let resolvedUrl: string | null = null;
+            try {
+                const blob = await captureVideoThumbnailBlob(entry.url, VIDEO_PREVIEW_MAX_EDGE, entry.controller.signal);
+                if (blob && !entry.controller.signal.aborted) {
+                    resolvedUrl = await cacheVideoPreviewBlob(entry.key, blob, entry.storageKey);
+                } else if (!entry.controller.signal.aborted) {
+                    videoPosterFailed.add(entry.key);
+                }
+            } catch {
+                if (!entry.controller.signal.aborted) {
+                    videoPosterFailed.add(entry.key);
+                }
+            } finally {
+                if (videoPosterQueueByKey.get(entry.key) === entry) {
+                    videoPosterQueueByKey.delete(entry.key);
+                }
+                videoPosterActiveCount -= 1;
+                const remainingWaiters = [...entry.waiters];
+                entry.waiters.clear();
+                for (const waiter of remainingWaiters) {
+                    waiter.resolve(resolvedUrl);
+                }
+                pumpVideoPosterQueue();
+            }
+        })();
+    }
+}
+
+export async function ensureCanvasVideoPoster({
+    storageKey,
+    videoUrl,
+    signal,
+}: {
+    storageKey?: string;
+    videoUrl: string;
+    signal?: AbortSignal;
+}): Promise<string | null> {
+    const cacheKey = videoPosterCacheKey(storageKey, videoUrl);
+    if (!cacheKey || !videoUrl) return null;
+
+    const mem = getCachedVideoPreviewUrlSync(cacheKey);
+    if (mem) return mem;
+
+    if (storageKey) {
+        const stored = await getStoredVideoPreviewUrl(storageKey);
+        if (stored) return stored;
+    }
+
+    if (signal?.aborted || videoPosterFailed.has(cacheKey)) return null;
+    const memAfterStored = getCachedVideoPreviewUrlSync(cacheKey);
+    if (memAfterStored) return memAfterStored;
+
+    let sourceUrl = withLocalProxy(videoUrl);
+    if (storageKey && !storageKey.startsWith("media/")) {
+        const cachedLocal = objectUrls.get(storageKey);
+        if (cachedLocal) {
+            sourceUrl = cachedLocal;
+        } else {
+            const localBlob = await store.getItem<Blob>(storageKey).catch(() => null);
+            if (signal?.aborted) return null;
+            if (localBlob) {
+                const localUrl = URL.createObjectURL(localBlob);
+                objectUrls.set(storageKey, localUrl);
+                sourceUrl = localUrl;
+            }
+        }
+    }
+
+    let entry = videoPosterQueueByKey.get(cacheKey);
+    if (!entry) {
+        entry = {
+            key: cacheKey,
+            storageKey,
+            url: sourceUrl,
+            started: false,
+            controller: new AbortController(),
+            waiters: new Set(),
+        };
+        videoPosterQueueByKey.set(cacheKey, entry);
+        videoPosterPendingQueue.push(entry);
+    }
+
+    return new Promise<string | null>((resolve) => {
+        const waiter: VideoPosterWaiter = {
+            resolve: (url) => {
+                if (waiter.signal && waiter.onAbort) {
+                    waiter.signal.removeEventListener("abort", waiter.onAbort);
+                }
+                resolve(url);
+            },
+            signal,
+        };
+        if (signal) {
+            const onAbort = () => {
+                if (!entry.waiters.delete(waiter)) return;
+                resolve(null);
+                if (entry.waiters.size === 0) {
+                    if (!entry.started) {
+                        const idx = videoPosterPendingQueue.indexOf(entry);
+                        if (idx >= 0) videoPosterPendingQueue.splice(idx, 1);
+                        if (videoPosterQueueByKey.get(entry.key) === entry) {
+                            videoPosterQueueByKey.delete(entry.key);
+                        }
+                    } else {
+                        if (videoPosterQueueByKey.get(entry.key) === entry) {
+                            videoPosterQueueByKey.delete(entry.key);
+                        }
+                        entry.controller.abort();
+                    }
+                }
+            };
+            waiter.onAbort = onAbort;
+            signal.addEventListener("abort", onAbort, { once: true });
+        }
+        entry.waiters.add(waiter);
+        pumpVideoPosterQueue();
+    });
+}
+
+async function seedLocalVideoPreview(storageKey: string, videoUrl: string): Promise<void> {
+    if (!storageKey || !videoUrl || videoPreviewUrls.has(storageKey)) return;
+    const stored = await videoPreviewStore.getItem<StoredVideoPreview>(storageKey).catch(() => null);
+    if (stored?.version === VIDEO_PREVIEW_VERSION && stored.blob) {
+        if (!videoPreviewUrls.has(storageKey)) {
+            videoPreviewUrls.set(storageKey, URL.createObjectURL(stored.blob));
+        }
+        return;
+    }
+    const blob = await captureVideoThumbnailBlob(videoUrl);
+    if (!blob) return;
+    await cacheVideoPreviewBlob(storageKey, blob, storageKey);
+}
+
+/** 上传或补传云端后顺手写入视频首帧持久化缓存，后续云端加载 0 流量直出封面。 */
+export async function seedCloudVideoPreview(objectKey: string, videoBlob: Blob, sourceLocalKey?: string): Promise<void> {
+    if (!objectKey.startsWith("media/") || videoBlob.size <= 0) return;
+    if (videoPreviewUrls.has(objectKey)) return;
+    const existingCloud = await videoPreviewStore.getItem<StoredVideoPreview>(objectKey).catch(() => null);
+    if (existingCloud?.version === VIDEO_PREVIEW_VERSION && existingCloud.blob) {
+        if (!videoPreviewUrls.has(objectKey)) {
+            videoPreviewUrls.set(objectKey, URL.createObjectURL(existingCloud.blob));
+        }
+        return;
+    }
+
+    if (sourceLocalKey) {
+        const storedLocal = await videoPreviewStore.getItem<StoredVideoPreview>(sourceLocalKey).catch(() => null);
+        if (storedLocal?.version === VIDEO_PREVIEW_VERSION && storedLocal.blob) {
+            const localUrl = videoPreviewUrls.get(sourceLocalKey);
+            if (localUrl) {
+                videoPreviewUrls.set(objectKey, localUrl);
+            } else {
+                const url = URL.createObjectURL(storedLocal.blob);
+                videoPreviewUrls.set(sourceLocalKey, url);
+                videoPreviewUrls.set(objectKey, url);
+            }
+            await videoPreviewStore.setItem<StoredVideoPreview>(objectKey, { version: VIDEO_PREVIEW_VERSION, blob: storedLocal.blob }).catch(() => undefined);
+            return;
+        }
+    }
+
+    const blobUrl = URL.createObjectURL(videoBlob);
+    try {
+        const blob = await captureVideoThumbnailBlob(blobUrl);
+        if (!blob) return;
+        await cacheVideoPreviewBlob(objectKey, blob, objectKey);
+        if (sourceLocalKey) {
+            const existingLocal = await videoPreviewStore.getItem<StoredVideoPreview>(sourceLocalKey).catch(() => null);
+            if (!(existingLocal?.version === VIDEO_PREVIEW_VERSION && existingLocal.blob)) {
+                await cacheVideoPreviewBlob(objectKey, blob, sourceLocalKey);
+            }
+        }
+    } finally {
+        URL.revokeObjectURL(blobUrl);
+    }
 }
 
 /**
@@ -308,9 +563,11 @@ async function captureVideoThumbnailBlob(url: string, maxEdge = VIDEO_PREVIEW_MA
                     const seeked = waitForVideoEvent(video, "seeked");
                     video.currentTime = Math.min(0.25, video.duration * 0.1);
                     await seeked;
-                }
-                if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-                    await waitForVideoEvent(video, "loadeddata");
+                } else if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+                    const loadedData = waitForVideoEvent(video, "loadeddata");
+                    video.preload = "auto";
+                    video.currentTime = 0.001;
+                    await loadedData;
                 }
             })(),
             timeoutPromise,
@@ -376,6 +633,9 @@ async function syncMediaToCloud(storageKey: string, blob: Blob, prefix: string, 
             local_key: storageKey,
         });
         await recordObjectKey(storageKey, objectKey, uid);
+        if (mediaKindFromPrefix(prefix) === "video" || blob.type.startsWith("video/")) {
+            await seedCloudVideoPreview(objectKey, blob, storageKey).catch(() => undefined);
+        }
     } catch {
         // 上传失败不打断使用：本地 blob 仍在，下次上传新素材时再补传。
     }

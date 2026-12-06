@@ -7,6 +7,7 @@ import { formatBytes } from "@/lib/image-utils";
 import { humanizeUpstreamError } from "@/lib/upstream-error";
 import { pickImageSource } from "@/lib/image-thumbnail";
 import { cachedImageUrlFor, ensureCloudImageCached, getImagePreviewRevision, hasCloudImageFetchFailed, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
+import { ensureCanvasVideoPoster, getCachedVideoPreviewUrlSync, getStoredVideoPreviewUrl, videoPosterCacheKey } from "@/services/file-storage";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { NODE_MIN_HEIGHT, NODE_MIN_WIDTH } from "@/lib/canvas/canvas-node-size";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
@@ -1041,8 +1042,33 @@ function EmptyImageContent({ theme }: NodeContentRendererProps) {
 function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
     const { t } = useTranslation();
     const content = node.metadata?.content;
+    const storageKey = node.metadata?.storageKey;
+    const cacheKey = videoPosterCacheKey(storageKey, content);
     const hostRef = useRef<HTMLDivElement>(null);
     const videoRef = useRef<HTMLVideoElement | null>(null);
+    const posterKeyRef = useRef("");
+    const [inView, setInView] = useState(() => typeof IntersectionObserver === "undefined");
+
+    useEffect(() => {
+        if (!content) {
+            setInView(false);
+            return;
+        }
+        const element = hostRef.current;
+        if (!element || typeof IntersectionObserver === "undefined") {
+            setInView(true);
+            return;
+        }
+        const observer = new IntersectionObserver(
+            (entries) => {
+                const entry = entries[0];
+                if (entry) setInView(entry.isIntersecting);
+            },
+            { threshold: 0.01 },
+        );
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [content]);
 
     useLayoutEffect(() => {
         if (!content) return;
@@ -1067,7 +1093,42 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
         const nextPreload = content.startsWith("blob:") ? "metadata" : "none";
         if (video.preload !== nextPreload) video.preload = nextPreload;
         if (video.getAttribute("src") !== content) video.src = content;
-    }, [content, node.id]);
+
+        const cachedPoster = getCachedVideoPreviewUrlSync(cacheKey);
+        if (cachedPoster) {
+            posterKeyRef.current = cacheKey;
+            if (video.poster !== cachedPoster) video.poster = cachedPoster;
+        } else if (posterKeyRef.current !== cacheKey) {
+            posterKeyRef.current = cacheKey;
+            video.removeAttribute("poster");
+        }
+    }, [cacheKey, content, node.id]);
+
+    useEffect(() => {
+        if (!content || !storageKey || getCachedVideoPreviewUrlSync(cacheKey)) return;
+        let active = true;
+        void getStoredVideoPreviewUrl(storageKey).then((posterUrl) => {
+            if (!active || !posterUrl || !videoRef.current) return;
+            posterKeyRef.current = cacheKey;
+            if (videoRef.current.poster !== posterUrl) videoRef.current.poster = posterUrl;
+        });
+        return () => {
+            active = false;
+        };
+    }, [cacheKey, content, storageKey]);
+
+    useEffect(() => {
+        if (!content || !cacheKey || !inView || getCachedVideoPreviewUrlSync(cacheKey)) return;
+        const controller = new AbortController();
+        void ensureCanvasVideoPoster({ storageKey, videoUrl: content, signal: controller.signal }).then((posterUrl) => {
+            if (controller.signal.aborted || !posterUrl || !videoRef.current) return;
+            posterKeyRef.current = cacheKey;
+            if (videoRef.current.poster !== posterUrl) videoRef.current.poster = posterUrl;
+        });
+        return () => {
+            controller.abort();
+        };
+    }, [cacheKey, content, inView, storageKey]);
 
     if (!content)
         return (
