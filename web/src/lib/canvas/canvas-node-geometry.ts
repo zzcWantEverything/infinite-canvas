@@ -34,10 +34,10 @@ export function findGroupDropTarget(movedIds: Set<string>, nodes: CanvasNodeData
 export function snapNodesIntoGroup(movedIds: Set<string>, nodes: CanvasNodeData[], group: CanvasNodeData) {
     const movingNodes = nodes.filter((node) => movedIds.has(node.id) && node.type !== CanvasNodeType.Group);
     if (!movingNodes.length) return nodes;
-    const pad = 24;
+    const pad = GROUP_WRAP_PADDING;
     const bounds = nodeBounds(movingNodes);
     const left = group.position.x + pad;
-    const top = group.position.y + pad;
+    const top = group.position.y + GROUP_WRAP_TOP_PADDING;
     const right = group.position.x + group.width - pad;
     const bottom = group.position.y + group.height - pad;
     const dx = bounds.right - bounds.left > right - left ? left - bounds.left : bounds.left < left ? left - bounds.left : bounds.right > right ? right - bounds.right : 0;
@@ -48,8 +48,8 @@ export function snapNodesIntoGroup(movedIds: Set<string>, nodes: CanvasNodeData[
     });
 }
 
-export const GROUP_WRAP_PADDING = 24;
-export const GROUP_WRAP_TOP_PADDING = 80;
+export const GROUP_WRAP_PADDING = 32;
+export const GROUP_WRAP_TOP_PADDING = 104;
 
 function selectedGroupIds(selectedIds: Set<string>, nodes: CanvasNodeData[]) {
     return new Set(nodes.filter((node) => selectedIds.has(node.id) && node.type === CanvasNodeType.Group).map((node) => node.id));

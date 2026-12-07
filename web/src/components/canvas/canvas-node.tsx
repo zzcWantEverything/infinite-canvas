@@ -748,7 +748,7 @@ function GroupNodeContent({
 }: NodeContentRendererProps) {
     const { t } = useTranslation();
     return (
-        <div className="pointer-events-none flex h-full w-full p-3">
+        <div className="pointer-events-none flex h-full w-full px-3.5 pt-2">
             <div className="group/title flex h-7 max-w-full items-center gap-1.5 px-1 text-xs font-medium" style={{ color: theme.node.text }}>
                 <Group className="size-3.5 shrink-0" style={{ color: theme.node.muted }} />
                 <NodeTitleInlineControl
