@@ -8,7 +8,7 @@ import { useTranslation } from "react-i18next";
 import { downloadTaskImageBlob, isImageTaskFailed, requestEdit, requestGeneration, requestImageQuestion, waitForImageTask } from "@/services/api/image";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { createVideoGenerationTask, isVideoMediaPending, isVideoTaskFailed, pollVideoGenerationTask, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
-import { defaultConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { ensureImagePreview, imageToDataUrl, uploadImage } from "@/services/image-storage";
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { fetchMediaBlob, extensionFromMimeOrUrl } from "@/services/api/tasks";
@@ -43,6 +43,8 @@ import { Minimap } from "@/components/canvas/canvas-mini-map";
 import { CanvasNode } from "@/components/canvas/canvas-node";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
+import { CanvasStoryboardImportModal, type StoryboardImportConfirmPayload } from "@/components/canvas/canvas-storyboard-import-modal";
+import { buildStoryboardImportBatch } from "@/lib/canvas/storyboard-markdown";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { BatchDownloadModal, type BatchDownloadItem } from "@/components/batch-download-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
@@ -367,6 +369,7 @@ function InfiniteCanvasPage() {
     const [infoNodeId, setInfoNodeId] = useState<string | null>(null);
     const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
     const [pluginManagerOpen, setPluginManagerOpen] = useState(false);
+    const [storyboardImportOpen, setStoryboardImportOpen] = useState(false);
     const [cropNodeId, setCropNodeId] = useState<string | null>(null);
     const [maskEditNodeId, setMaskEditNodeId] = useState<string | null>(null);
     const [splitNodeId, setSplitNodeId] = useState<string | null>(null);
@@ -1464,6 +1467,79 @@ function InfiniteCanvasPage() {
         setDialogNodeId(null);
         setContextMenu(null);
     }, []);
+
+    const handleImportStoryboard = useCallback(
+        (payload: StoryboardImportConfirmPayload) => {
+            const defaultVideoModel = resolveModelForCapability(effectiveConfig, undefined, "video");
+            const result = buildStoryboardImportBatch({
+                groupTitle: payload.groupTitle,
+                segments: payload.segments,
+                existingNodes: nodesRef.current,
+                existingConnections: connectionsRef.current,
+                selectedNodeIdByKey: payload.selectedNodeIdByKey,
+                columns: payload.columns,
+                titleMode: payload.titleMode,
+                defaultVideoModel,
+                defaultVquality: effectiveConfig.vquality || defaultConfig.vquality,
+                viewportCenter: getCanvasCenter(),
+            });
+
+            const nextNodes = [...nodesRef.current, result.groupNode, ...result.videoNodes];
+            const nextConnections = [...connectionsRef.current, ...result.connections];
+            nodesRef.current = nextNodes;
+            connectionsRef.current = nextConnections;
+            setNodes(nextNodes);
+            setConnections(nextConnections);
+            setSelectedNodeIds(new Set([result.groupNode.id]));
+            setSelectedConnectionId(null);
+            setToolbarNodeId(result.groupNode.id);
+            setDialogNodeId(null);
+            setContextMenu(null);
+            setStoryboardImportOpen(false);
+
+            // Smoothly frame the newly created group: fit its width cleanly and align near top when tall.
+            const group = result.groupNode;
+            const fitWidthK = (size.width * 0.78) / Math.max(group.width, 1);
+            const fitHeightK = (size.height * 0.78) / Math.max(group.height, 1);
+            const isTallGroup = group.height * fitWidthK > size.height * 0.85;
+            const targetK = isTallGroup
+                ? Math.min(0.65, Math.max(0.22, fitWidthK))
+                : Math.min(0.85, Math.max(0.15, Math.min(fitWidthK, fitHeightK)));
+            const worldCenterX = group.position.x + group.width / 2;
+            const targetX = size.width / 2 - worldCenterX * targetK;
+            const targetY = isTallGroup
+                ? 76 - group.position.y * targetK
+                : size.height / 2 - (group.position.y + group.height / 2) * targetK;
+
+            if (focusAnimRef.current) cancelAnimationFrame(focusAnimRef.current);
+            const start = { ...viewportRef.current };
+            const duration = 450;
+            const easeOutCubic = (v: number) => 1 - Math.pow(1 - v, 3);
+            let startTime: number | null = null;
+            const step = (now: number) => {
+                if (startTime === null) startTime = now;
+                const progress = Math.min((now - startTime) / duration, 1);
+                const eased = easeOutCubic(progress);
+                setViewport({
+                    x: start.x + (targetX - start.x) * eased,
+                    y: start.y + (targetY - start.y) * eased,
+                    k: start.k + (targetK - start.k) * eased,
+                });
+                focusAnimRef.current = progress < 1 ? requestAnimationFrame(step) : null;
+            };
+            focusAnimRef.current = requestAnimationFrame(step);
+
+            const parts = [
+                `已导入 ${result.videoNodes.length} 个分镜视频节点并归入分组「${result.groupNode.title}」`,
+                result.totalConnectedEdges > 0 ? `自动连线 ${result.totalConnectedEdges} 条素材引用` : "画布中暂未匹配到 @素材",
+            ];
+            if (result.unmatchedMentionCount > 0) {
+                parts.push(`另有 ${result.unmatchedMentionCount} 处 @素材 保留原文`);
+            }
+            message.success(parts.join("，"));
+        },
+        [effectiveConfig, getCanvasCenter, message, size.height, size.width],
+    );
 
     const ungroupSelection = useCallback((ids?: Set<string>) => {
         const prevNodes = nodesRef.current;
@@ -4306,6 +4382,7 @@ function InfiniteCanvasPage() {
                     onUndo={undoCanvas}
                     onRedo={redoCanvas}
                     onUpload={() => handleUploadRequest()}
+                    onImportStoryboard={() => setStoryboardImportOpen(true)}
                     onDelete={() => deleteNodes(new Set(selectedNodeIds))}
                     onClear={() => setClearConfirmOpen(true)}
                     onCanvasToolChange={setCanvasTool}
@@ -4355,6 +4432,12 @@ function InfiniteCanvasPage() {
 
                 <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} />
                 <CanvasPluginManagerModal open={pluginManagerOpen} onClose={() => setPluginManagerOpen(false)} />
+                <CanvasStoryboardImportModal
+                    open={storyboardImportOpen}
+                    nodes={nodes}
+                    onClose={() => setStoryboardImportOpen(false)}
+                    onConfirm={handleImportStoryboard}
+                />
 
                 {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={(crop) => void cropImageNode(cropNode!, crop)} /> : null}
 
