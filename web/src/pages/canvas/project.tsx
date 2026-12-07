@@ -1489,7 +1489,7 @@ function InfiniteCanvasPage() {
 
     const handleImportStoryboard = useCallback(
         (payload: StoryboardImportConfirmPayload) => {
-            const defaultVideoModel = resolveModelForCapability(effectiveConfig, undefined, "video");
+            const defaultVideoModel = payload.model || resolveModelForCapability(effectiveConfig, undefined, "video");
             const result = buildStoryboardImportBatch({
                 groupTitle: payload.groupTitle,
                 segments: payload.segments,
@@ -1499,7 +1499,12 @@ function InfiniteCanvasPage() {
                 columns: payload.columns,
                 titleMode: payload.titleMode,
                 defaultVideoModel,
-                defaultVquality: effectiveConfig.vquality || defaultConfig.vquality,
+                defaultVquality: payload.vquality || effectiveConfig.vquality || defaultConfig.vquality,
+                videoSize: payload.size,
+                videoSeconds: payload.videoSeconds,
+                videoGenerateAudio: payload.videoGenerateAudio,
+                videoWatermark: payload.videoWatermark,
+                videoMode: payload.videoMode,
                 viewportCenter: getCanvasCenter(),
             });
 
@@ -4701,6 +4706,7 @@ function InfiniteCanvasPage() {
                 <CanvasStoryboardImportModal
                     open={storyboardImportOpen}
                     nodes={nodes}
+                    effectiveConfig={effectiveConfig}
                     onClose={() => setStoryboardImportOpen(false)}
                     onConfirm={handleImportStoryboard}
                 />

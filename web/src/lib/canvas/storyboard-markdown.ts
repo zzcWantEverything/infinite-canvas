@@ -65,6 +65,11 @@ export type StoryboardImportOptions = {
     titleMode?: StoryboardTitleMode;
     defaultVideoModel?: string;
     defaultVquality?: string;
+    videoSize?: string;
+    videoSeconds?: string;
+    videoGenerateAudio?: string;
+    videoWatermark?: string;
+    videoMode?: string;
     viewportCenter: Position;
 };
 
@@ -346,6 +351,11 @@ export function buildStoryboardImportBatch(options: StoryboardImportOptions): St
         titleMode = "heading",
         defaultVideoModel = "",
         defaultVquality = "720",
+        videoSize,
+        videoSeconds,
+        videoGenerateAudio,
+        videoWatermark,
+        videoMode,
         viewportCenter,
     } = options;
 
@@ -355,7 +365,7 @@ export function buildStoryboardImportBatch(options: StoryboardImportOptions): St
         ? defaultVideoModel.slice(defaultVideoModel.lastIndexOf("::") + 2)
         : defaultVideoModel;
     const capability = bareModel ? videoModelCapability(bareModel) : null;
-    const preferredResolution = (bareModel ? videoModelDefaultResolution(bareModel) : undefined) || defaultVquality || "720";
+    const preferredResolution = defaultVquality || (bareModel ? videoModelDefaultResolution(bareModel) : undefined) || "720";
     const fallbackRatio = bareModel ? defaultVideoRatioForModel(bareModel) : "9:16";
     const fallbackSeconds = bareModel ? defaultVideoSecondsForModel(bareModel) : "30";
 
@@ -363,9 +373,9 @@ export function buildStoryboardImportBatch(options: StoryboardImportOptions): St
         const requestedRatio = segment.ratio && (!capability?.ratios.length || capability.ratios.includes(segment.ratio))
             ? segment.ratio
             : fallbackRatio;
-        const size = computeVideoSize(preferredResolution, requestedRatio);
+        const size = videoSize || computeVideoSize(preferredResolution, requestedRatio);
         const box = nodeSizeFromRatio(size, videoSpec.width, videoSpec.height) || { width: videoSpec.width, height: videoSpec.height };
-        const rawSeconds = segment.seconds !== undefined ? String(segment.seconds) : fallbackSeconds;
+        const rawSeconds = videoSeconds || (segment.seconds !== undefined ? String(segment.seconds) : fallbackSeconds);
         const seconds = bareModel ? clampSecondsToModel(bareModel, rawSeconds) : rawSeconds;
         const analysis = analyzePromptAutoMentions(segment.rawPrompt, "", existingNodes, []);
         return { segment, size, box, seconds, analysis };
@@ -460,6 +470,9 @@ export function buildStoryboardImportBatch(options: StoryboardImportOptions): St
                 seconds: item.seconds,
                 groupId,
                 ...(defaultVideoModel ? { model: defaultVideoModel } : {}),
+                ...(videoGenerateAudio !== undefined ? { generateAudio: videoGenerateAudio } : {}),
+                ...(videoWatermark !== undefined ? { watermark: videoWatermark } : {}),
+                ...(videoMode !== undefined ? { videoMode } : {}),
             },
         };
 

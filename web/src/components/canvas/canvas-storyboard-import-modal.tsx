@@ -1,7 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
 import { Alert, Button, Empty, Input, InputNumber, Modal, Segmented, Select, Tag, Tooltip } from "antd";
-import { AlertTriangle, CheckCircle2, Clapperboard, FileText, Link2, Sparkles, Upload } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Clapperboard, FileText, Link2, Settings2, Sparkles, Upload } from "lucide-react";
 
+import { ModelPicker } from "@/components/model-picker";
+import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/components/video-settings-panel";
+import { clampSecondsToModel, defaultVideoRatioForModel, defaultVideoSecondsForModel, videoModelCapability, videoModelDefaultResolution } from "@/config/video-models";
+import { canvasThemes } from "@/lib/canvas-theme";
 import {
     analyzeStoryboardMentions,
     parseStoryboardMarkdown,
@@ -9,6 +13,10 @@ import {
     type ParsedStoryboardSegment,
     type StoryboardTitleMode,
 } from "@/lib/canvas/storyboard-markdown";
+import { computeVideoSize, inferVideoRatio } from "@/lib/media-size";
+import { modelCatalogVersion, subscribeModelCatalog } from "@/services/api/model-catalog";
+import { defaultConfig, modelOptionName, resolveModelForCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData } from "@/types/canvas";
 
 export type StoryboardImportConfirmPayload = {
@@ -17,19 +25,32 @@ export type StoryboardImportConfirmPayload = {
     selectedNodeIdByKey: Record<string, string>;
     columns: number;
     titleMode: StoryboardTitleMode;
+    model: string;
+    vquality: string;
+    size: string;
+    videoSeconds: string;
+    videoGenerateAudio: string;
+    videoWatermark: string;
+    videoMode: string;
 };
 
 type Props = {
     open: boolean;
     nodes: CanvasNodeData[];
+    effectiveConfig: AiConfig;
     onClose: () => void;
     onConfirm: (payload: StoryboardImportConfirmPayload) => void;
 };
 
 const INITIAL_PREVIEW_LIMIT = 40;
 
-export function CanvasStoryboardImportModal({ open, nodes, onClose, onConfirm }: Props) {
+export function CanvasStoryboardImportModal({ open, nodes, effectiveConfig, onClose, onConfirm }: Props) {
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
+    const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const catalogVersion = useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion, modelCatalogVersion);
+
     const [fileName, setFileName] = useState("");
     const [rawContent, setRawContent] = useState("");
     const [dragOver, setDragOver] = useState(false);
@@ -43,6 +64,15 @@ export function CanvasStoryboardImportModal({ open, nodes, onClose, onConfirm }:
     const [selectedNodeIdByKey, setSelectedNodeIdByKey] = useState<Record<string, string>>({});
     const [showAllPreview, setShowAllPreview] = useState(false);
     const [showAllUnmatched, setShowAllUnmatched] = useState(false);
+
+    const [videoModel, setVideoModel] = useState("");
+    const [vquality, setVquality] = useState("720");
+    const [videoSize, setVideoSize] = useState("720x1280");
+    const [videoSeconds, setVideoSeconds] = useState("15");
+    const [videoGenerateAudio, setVideoGenerateAudio] = useState("true");
+    const [videoWatermark, setVideoWatermark] = useState("false");
+    const [videoMode, setVideoMode] = useState("frames");
+    const [videoSettingsOpen, setVideoSettingsOpen] = useState(false);
 
     useEffect(() => {
         if (!open) return;
@@ -65,7 +95,101 @@ export function CanvasStoryboardImportModal({ open, nodes, onClose, onConfirm }:
         setSelectedNodeIdByKey({});
         setShowAllPreview(false);
         setShowAllUnmatched(false);
+
+        const initialModel =
+            effectiveConfig.videoModel || resolveModelForCapability(effectiveConfig, undefined, "video");
+        const bare = modelOptionName(initialModel);
+        const cap = videoModelCapability(bare);
+        const initVquality =
+            (bare ? videoModelDefaultResolution(bare) : undefined) ||
+            effectiveConfig.vquality ||
+            defaultConfig.vquality;
+        const firstSeg = parsed.segments[0];
+        const rawRatio = firstSeg?.ratio || (bare ? defaultVideoRatioForModel(bare) : "9:16");
+        const safeRatio =
+            cap && cap.ratios.length && !cap.ratios.includes(rawRatio)
+                ? defaultVideoRatioForModel(bare)
+                : rawRatio;
+        const rawSeconds =
+            firstSeg?.seconds !== undefined
+                ? String(firstSeg.seconds)
+                : bare
+                  ? defaultVideoSecondsForModel(bare)
+                  : effectiveConfig.videoSeconds || defaultConfig.videoSeconds;
+
+        setVideoModel(initialModel);
+        setVquality(initVquality);
+        setVideoSize(computeVideoSize(initVquality, safeRatio));
+        setVideoSeconds(bare ? clampSecondsToModel(bare, rawSeconds) : rawSeconds);
+        setVideoGenerateAudio(effectiveConfig.videoGenerateAudio || defaultConfig.videoGenerateAudio);
+        setVideoWatermark(effectiveConfig.videoWatermark || defaultConfig.videoWatermark);
+        setVideoMode(effectiveConfig.videoMode || defaultConfig.videoMode);
+        setVideoSettingsOpen(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [parsed]);
+
+    const handleVideoModelChange = (nextModel: string) => {
+        setVideoModel(nextModel);
+        const bare = modelOptionName(nextModel);
+        const cap = videoModelCapability(bare);
+        const nextVquality = (bare ? videoModelDefaultResolution(bare) : undefined) || vquality || "720";
+        const currentRatio = inferVideoRatio(videoSize || "9:16");
+        const nextRatio =
+            cap && cap.ratios.length && !cap.ratios.includes(currentRatio)
+                ? defaultVideoRatioForModel(bare)
+                : currentRatio;
+        setVquality(nextVquality);
+        setVideoSize(computeVideoSize(nextVquality, nextRatio));
+        if (bare) {
+            setVideoSeconds((prev) => clampSecondsToModel(bare, prev));
+        }
+    };
+
+    const handleVideoParamChange = (
+        key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode",
+        value: string,
+    ) => {
+        if (key === "vquality") {
+            setVquality(value);
+            setVideoSize((prev) => computeVideoSize(value, inferVideoRatio(prev || "9:16")));
+        } else if (key === "size") {
+            setVideoSize(value);
+        } else if (key === "videoSeconds") {
+            setVideoSeconds(value);
+        } else if (key === "videoGenerateAudio") {
+            setVideoGenerateAudio(value);
+        } else if (key === "videoWatermark") {
+            setVideoWatermark(value);
+        } else if (key === "videoMode") {
+            setVideoMode(value);
+        }
+    };
+
+    const previewConfig: AiConfig = useMemo(
+        () => ({
+            ...effectiveConfig,
+            model: videoModel || effectiveConfig.model,
+            videoModel: videoModel || effectiveConfig.videoModel,
+            vquality,
+            size: videoSize,
+            videoSeconds,
+            videoGenerateAudio,
+            videoWatermark,
+            videoMode,
+        }),
+        [effectiveConfig, videoModel, vquality, videoSize, videoSeconds, videoGenerateAudio, videoWatermark, videoMode],
+    );
+
+    const bareVideoModel = modelOptionName(videoModel || effectiveConfig.videoModel || effectiveConfig.model);
+    const videoCapability = useMemo(() => videoModelCapability(bareVideoModel), [bareVideoModel, catalogVersion]);
+    const videoParamsLabel = [
+        videoResolutionLabel(vquality),
+        videoSizeLabel(videoSize),
+        videoSecondsLabel(videoSeconds, videoCapability),
+        ...(videoCapability ? [] : [videoModeLabel(videoMode)]),
+    ]
+        .filter(Boolean)
+        .join(" · ");
 
     const selectedSegments = useMemo(() => {
         if (!parsed || !parsed.segments.length) return [];
@@ -135,6 +259,13 @@ export function CanvasStoryboardImportModal({ open, nodes, onClose, onConfirm }:
             selectedNodeIdByKey: resolvedSelectedNodeIdByKey,
             columns: Math.max(1, Math.min(20, columns || 10)),
             titleMode,
+            model: videoModel,
+            vquality,
+            size: videoSize,
+            videoSeconds,
+            videoGenerateAudio,
+            videoWatermark,
+            videoMode,
         });
     };
 
@@ -319,6 +450,57 @@ export function CanvasStoryboardImportModal({ open, nodes, onClose, onConfirm }:
                                             ]}
                                         />
                                     </div>
+                                </div>
+
+                                {/* Batch video model & capability settings */}
+                                <div className="rounded-lg border border-neutral-500/20 p-3" data-canvas-no-zoom>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                            <span className="text-xs font-medium opacity-75">批量模型与参数：</span>
+                                            <ModelPicker
+                                                config={previewConfig}
+                                                value={videoModel}
+                                                onChange={handleVideoModelChange}
+                                                capability="video"
+                                                onMissingConfig={() => openConfigDialog(true)}
+                                                className="max-w-[260px]"
+                                            />
+                                            <Button
+                                                size="small"
+                                                type="text"
+                                                className="!h-8 !rounded-full !border !px-3"
+                                                style={{
+                                                    background: theme.node.fill,
+                                                    color: theme.node.text,
+                                                    borderColor: videoSettingsOpen ? theme.node.text : theme.toolbar.border,
+                                                }}
+                                                icon={<Settings2 className="size-3.5" />}
+                                                onClick={() => setVideoSettingsOpen((prev) => !prev)}
+                                            >
+                                                <span className="inline-flex items-center gap-1 text-xs">
+                                                    {videoParamsLabel}
+                                                    {videoSettingsOpen ? (
+                                                        <ChevronUp className="size-3.5" />
+                                                    ) : (
+                                                        <ChevronDown className="size-3.5" />
+                                                    )}
+                                                </span>
+                                            </Button>
+                                        </div>
+                                        <span className="text-[11px] opacity-55">将统一应用到本次创建的全部视频节点</span>
+                                    </div>
+                                    {videoSettingsOpen ? (
+                                        <div className="mt-3 border-t border-neutral-500/15 pt-3">
+                                            <VideoSettingsPanel
+                                                config={previewConfig}
+                                                onConfigChange={handleVideoParamChange}
+                                                theme={theme}
+                                                showTitle={false}
+                                                layout="wide"
+                                                className="space-y-3"
+                                            />
+                                        </div>
+                                    ) : null}
                                 </div>
 
                                 {/* Asset matching summary */}
