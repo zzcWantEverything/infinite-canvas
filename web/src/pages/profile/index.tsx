@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { App, Button, Input, Tooltip } from "antd";
-import { Activity, Copy, BarChart3, ExternalLink, Ticket, WalletCards } from "lucide-react";
+import { Activity, Copy, ExternalLink, Ticket, WalletCards } from "lucide-react";
 
 import { fetchAffCode, redeemCode } from "@/services/api/auth";
 import { reportApiError } from "@/services/api/http";
@@ -75,10 +75,9 @@ export default function ProfilePage() {
             <h1 className="text-xl font-semibold text-stone-900 dark:text-stone-100">钱包</h1>
 
             {/* 余额统计 */}
-            <div className="grid grid-cols-3 divide-x divide-stone-200 rounded-xl border border-stone-200 bg-white dark:divide-stone-700 dark:border-stone-700 dark:bg-stone-900">
+            <div className="grid grid-cols-2 divide-x divide-stone-200 rounded-xl border border-stone-200 bg-white dark:divide-stone-700 dark:border-stone-700 dark:bg-stone-900">
                 {[
                     { label: "当前余额", value: formatQuotaYuan(user?.quota ?? 0), sub: "剩余配额", icon: <WalletCards className="size-4 text-emerald-500" /> },
-                    { label: "总用量", value: formatQuotaYuan(user?.used_quota ?? 0), sub: "总消耗额度", icon: <BarChart3 className="size-4 text-blue-500" /> },
                     { label: "API 请求", value: (user?.request_count ?? 0).toLocaleString(), sub: "总请求数", icon: <Activity className="size-4 text-violet-500" /> },
                 ].map((item) => (
                     <div key={item.label} className="flex flex-col gap-1 px-4 py-4">
