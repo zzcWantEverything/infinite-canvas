@@ -83,7 +83,11 @@ export default function ProfilePage() {
     };
 
     return (
-        <div className="mx-auto h-full max-w-3xl space-y-5 overflow-y-auto px-4 py-8">
+        <div
+            className={`mx-auto h-full space-y-5 overflow-y-auto px-4 py-8 transition-[max-width] duration-200 ${
+                activeTab === "api" ? "max-w-4xl" : "max-w-2xl"
+            }`}
+        >
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <h1 className="text-xl font-semibold text-stone-900 dark:text-stone-100">个人中心</h1>
                 <Segmented
