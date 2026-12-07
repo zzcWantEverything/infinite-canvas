@@ -43,6 +43,7 @@ import { Minimap } from "@/components/canvas/canvas-mini-map";
 import { CanvasNode } from "@/components/canvas/canvas-node";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
+import { CanvasGroupBatchGenerateModal, type GroupBatchGeneratePayload } from "@/components/canvas/canvas-group-batch-generate-modal";
 import { CanvasStoryboardImportModal, type StoryboardImportConfirmPayload } from "@/components/canvas/canvas-storyboard-import-modal";
 import { buildStoryboardImportBatch } from "@/lib/canvas/storyboard-markdown";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
@@ -370,6 +371,7 @@ function InfiniteCanvasPage() {
     const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
     const [pluginManagerOpen, setPluginManagerOpen] = useState(false);
     const [storyboardImportOpen, setStoryboardImportOpen] = useState(false);
+    const [batchGenerateGroupId, setBatchGenerateGroupId] = useState<string | null>(null);
     const [cropNodeId, setCropNodeId] = useState<string | null>(null);
     const [maskEditNodeId, setMaskEditNodeId] = useState<string | null>(null);
     const [splitNodeId, setSplitNodeId] = useState<string | null>(null);
@@ -1243,6 +1245,23 @@ function InfiniteCanvasPage() {
     const superResolveNode = superResolveNodeId ? nodeById.get(superResolveNodeId) || null : null;
     const angleNode = angleNodeId ? nodeById.get(angleNodeId) || null : null;
     const contextMenuNode = contextMenu?.type === "node" ? nodeById.get(contextMenu.nodeId) || null : null;
+    const batchGenerateGroup = batchGenerateGroupId ? nodeById.get(batchGenerateGroupId) || null : null;
+    const toolbarGroupVideoCount = useMemo(() => {
+        if (toolbarNode?.type !== CanvasNodeType.Group) return 0;
+        let count = 0;
+        for (const item of nodes) {
+            if (item.type === CanvasNodeType.Video && item.metadata?.groupId === toolbarNode.id) count += 1;
+        }
+        return count;
+    }, [nodes, toolbarNode]);
+    const contextMenuGroupVideoCount = useMemo(() => {
+        if (contextMenuNode?.type !== CanvasNodeType.Group) return 0;
+        let count = 0;
+        for (const item of nodes) {
+            if (item.type === CanvasNodeType.Video && item.metadata?.groupId === contextMenuNode.id) count += 1;
+        }
+        return count;
+    }, [contextMenuNode, nodes]);
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
     const previewContent = previewImageId ? previewNode?.metadata?.images?.find((image) => image.id === previewImageId)?.content : previewNode?.metadata?.content;
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
@@ -3730,6 +3749,245 @@ function InfiniteCanvasPage() {
         generateNodeRef.current = handleGenerateNode;
     }, [handleGenerateNode]);
 
+    const handleBatchGenerateGroup = useCallback(
+        async (payload: GroupBatchGeneratePayload) => {
+            setBatchGenerateGroupId(null);
+            const overrideConfig = {
+                ...effectiveConfig,
+                model: payload.model || effectiveConfig.model,
+                videoModel: payload.model || effectiveConfig.videoModel,
+                vquality: payload.vquality,
+                size: payload.size,
+                videoSeconds: payload.videoSeconds,
+                videoGenerateAudio: payload.videoGenerateAudio,
+                videoWatermark: payload.videoWatermark,
+                videoMode: payload.videoMode,
+            };
+            const probeConfig = buildGenerationConfig(overrideConfig, undefined, "video");
+            if (!isAiConfigReady(probeConfig, probeConfig.model)) {
+                openConfigDialog(true);
+                return;
+            }
+
+            const targetIdSet = new Set(payload.targetNodeIds);
+            const liveNodes = nodesRef.current;
+            const liveTargetIds: string[] = [];
+            for (const id of payload.targetNodeIds) {
+                const candidate = liveNodes.find((item) => item.id === id);
+                if (!candidate || candidate.type !== CanvasNodeType.Video) continue;
+                if (!(candidate.metadata?.prompt || "").trim()) continue;
+                if (
+                    candidate.metadata?.status === NODE_STATUS_LOADING ||
+                    candidate.metadata?.status === NODE_STATUS_PENDING ||
+                    hasResumableVideoTask(candidate)
+                ) {
+                    continue;
+                }
+                liveTargetIds.push(id);
+            }
+
+            if (!liveTargetIds.length) {
+                message.info("当前组内没有待提交的视频节点");
+                return;
+            }
+
+            const spec =
+                nodeSizeFromRatio(
+                    payload.size,
+                    NODE_DEFAULT_SIZE[CanvasNodeType.Video].width,
+                    NODE_DEFAULT_SIZE[CanvasNodeType.Video].height,
+                ) || NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+            const activeSet = new Set(liveTargetIds);
+            const updatedNodes = liveNodes.map((node) => {
+                if (!activeSet.has(node.id)) return node;
+                return {
+                    ...node,
+                    position: {
+                        x: node.position.x + node.width / 2 - spec.width / 2,
+                        y: node.position.y + node.height / 2 - spec.height / 2,
+                    },
+                    width: spec.width,
+                    height: spec.height,
+                    metadata: {
+                        ...node.metadata,
+                        status: NODE_STATUS_LOADING,
+                        model: probeConfig.model,
+                        size: probeConfig.size,
+                        seconds: probeConfig.videoSeconds,
+                        vquality: probeConfig.vquality,
+                        generateAudio: probeConfig.videoGenerateAudio,
+                        watermark: probeConfig.videoWatermark,
+                        videoMode: probeConfig.videoMode,
+                        content: undefined,
+                        storageKey: undefined,
+                        videoTaskId: undefined,
+                        videoTaskProvider: undefined,
+                        mediaPending: undefined,
+                        errorDetails: undefined,
+                    },
+                };
+            });
+            nodesRef.current = updatedNodes;
+            setNodes(updatedNodes);
+
+            // Prevent unused variable warning while keeping set reference clean.
+            void targetIdSet;
+
+            message.info(`开始批量提交 ${liveTargetIds.length} 个视频任务…`);
+
+            const SUBMIT_CONCURRENCY = 4;
+            let cursor = 0;
+            let submittedCount = 0;
+            let failedCount = 0;
+            let firstError = "";
+
+            const submitOne = async (nodeId: string) => {
+                const sourceNode = nodesRef.current.find((item) => item.id === nodeId);
+                if (!sourceNode) return;
+                const rawPrompt = (sourceNode.metadata?.prompt || "").trim();
+                if (!rawPrompt) return;
+
+                const controller = startGenerationRequest(nodeId, nodeId, nodeId);
+                const generationConfig = buildGenerationConfig(overrideConfig, sourceNode, "video");
+                try {
+                    const generationContext = await hydrateNodeGenerationContext(
+                        buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, rawPrompt),
+                    );
+                    if (controller.signal.aborted) {
+                        finishGenerationRequest(nodeId, controller);
+                        return;
+                    }
+                    const effectivePrompt = generationContext.prompt.trim();
+                    const refs = generationReferenceUrls(generationContext);
+                    const task = await createVideoGenerationTask(
+                        generationConfig,
+                        effectivePrompt,
+                        generationContext.referenceImages,
+                        {
+                            signal: controller.signal,
+                            videos: generationContext.referenceVideos,
+                            audios: generationContext.referenceAudios,
+                        },
+                    );
+                    if (task.provider) {
+                        forceCloudPushRef.current = true;
+                        setNodes((prev) =>
+                            prev.map((item) =>
+                                item.id === nodeId
+                                    ? {
+                                          ...item,
+                                          metadata: {
+                                              ...item.metadata,
+                                              videoTaskId: task.id,
+                                              videoTaskProvider: task.provider,
+                                              model: generationConfig.model,
+                                              references: refs,
+                                          },
+                                      }
+                                    : item,
+                            ),
+                        );
+                    }
+                    submittedCount += 1;
+
+                    // Hand off polling to the background so the submission worker can immediately submit the next node.
+                    void (async () => {
+                        try {
+                            const video = await storeGeneratedVideo(
+                                await waitForVideoGenerationTask(generationConfig, task, { signal: controller.signal }),
+                            );
+                            setNodes((prev) =>
+                                prev.map((item) =>
+                                    item.id === nodeId
+                                        ? applyGeneratedVideo(item, video, {
+                                              prompt: effectivePrompt,
+                                              model: generationConfig.model,
+                                              size: generationConfig.size,
+                                              seconds: generationConfig.videoSeconds,
+                                              vquality: generationConfig.vquality,
+                                              generateAudio: generationConfig.videoGenerateAudio,
+                                              watermark: generationConfig.videoWatermark,
+                                              videoMode: generationConfig.videoMode,
+                                              references: refs,
+                                          })
+                                        : item,
+                                ),
+                            );
+                        } catch (pollError) {
+                            if (isGenerationCanceled(pollError)) return;
+                            const errorDetails =
+                                pollError instanceof Error
+                                    ? pollError.message
+                                    : t("canvas.projectPage.generationFailed");
+                            const mediaPending = isVideoMediaPending(pollError);
+                            const hasTaskId = Boolean(
+                                nodesRef.current.find((item) => item.id === nodeId)?.metadata?.videoTaskId,
+                            );
+                            const keepPolling = !mediaPending && !isVideoTaskFailed(pollError) && hasTaskId;
+                            setNodes((prev) =>
+                                prev.map((item) =>
+                                    item.id === nodeId
+                                        ? {
+                                              ...item,
+                                              metadata: {
+                                                  ...item.metadata,
+                                                  status: mediaPending || keepPolling ? NODE_STATUS_PENDING : NODE_STATUS_ERROR,
+                                                  errorDetails: mediaPending || keepPolling ? undefined : errorDetails,
+                                                  mediaPending: mediaPending || undefined,
+                                                  ...(isVideoTaskFailed(pollError) ? { videoTaskId: undefined } : {}),
+                                              },
+                                          }
+                                        : item,
+                                ),
+                            );
+                        } finally {
+                            finishGenerationRequest(nodeId, controller);
+                        }
+                    })();
+                } catch (submitError) {
+                    finishGenerationRequest(nodeId, controller);
+                    if (isGenerationCanceled(submitError)) return;
+                    failedCount += 1;
+                    const errorDetails =
+                        submitError instanceof Error ? submitError.message : t("canvas.projectPage.generationFailed");
+                    if (!firstError) firstError = errorDetails;
+                    setNodes((prev) =>
+                        prev.map((item) =>
+                            item.id === nodeId
+                                ? {
+                                      ...item,
+                                      metadata: {
+                                          ...item.metadata,
+                                          status: NODE_STATUS_ERROR,
+                                          errorDetails,
+                                          videoTaskId: undefined,
+                                      },
+                                  }
+                                : item,
+                        ),
+                    );
+                }
+            };
+
+            const workers = Array.from({ length: Math.min(SUBMIT_CONCURRENCY, liveTargetIds.length) }, async () => {
+                while (cursor < liveTargetIds.length) {
+                    const nextId = liveTargetIds[cursor++];
+                    await submitOne(nextId);
+                }
+            });
+            await Promise.all(workers);
+
+            if (failedCount === 0) {
+                message.success(`组内 ${submittedCount} 个视频已全部提交生成`);
+            } else {
+                message.warning(
+                    `批量提交完成：成功 ${submittedCount} 个，失败 ${failedCount} 个${firstError ? `（${firstError}）` : ""}`,
+                );
+            }
+        },
+        [effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, startGenerationRequest, t],
+    );
+
     const handleRetryNode = useCallback(
         async (node: CanvasNodeData, imageId?: string) => {
             if (hasResumableVideoTask(node)) {
@@ -4348,6 +4606,8 @@ function InfiniteCanvasPage() {
                     onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
                     onDelete={(node) => deleteNodes(new Set([node.id]))}
                     onUngroup={(node) => ungroupSelection(new Set([node.id]))}
+                    groupVideoCount={toolbarGroupVideoCount}
+                    onBatchGenerateGroup={(node) => setBatchGenerateGroupId(node.id)}
                 />
 
                 {hasMultipleSelectedNodes && !selectionBox ? (
@@ -4401,6 +4661,7 @@ function InfiniteCanvasPage() {
                         canCaptureVideoFrame={contextMenuNode?.type === CanvasNodeType.Video && Boolean(contextMenuNode.metadata?.content)}
                         canGroup={contextMenu.type === "node" && canGroupSelection}
                         canUngroup={contextMenu.type === "node" && canUngroupSelection}
+                        canBatchGenerateGroup={contextMenu.type === "node" && contextMenuGroupVideoCount > 0}
                         onClose={() => setContextMenu(null)}
                         onCaptureVideoFrame={(position) => {
                             if (contextMenu.type !== "node") return;
@@ -4417,6 +4678,11 @@ function InfiniteCanvasPage() {
                         }}
                         onGroup={groupSelection}
                         onUngroup={ungroupSelection}
+                        onBatchGenerateGroup={() => {
+                            if (contextMenu.type !== "node") return;
+                            setBatchGenerateGroupId(contextMenu.nodeId);
+                            setContextMenu(null);
+                        }}
                         onDelete={() => {
                             if (contextMenu.type === "node") {
                                 deleteNodes(new Set([contextMenu.nodeId]));
@@ -4437,6 +4703,15 @@ function InfiniteCanvasPage() {
                     nodes={nodes}
                     onClose={() => setStoryboardImportOpen(false)}
                     onConfirm={handleImportStoryboard}
+                />
+                <CanvasGroupBatchGenerateModal
+                    open={Boolean(batchGenerateGroup)}
+                    group={batchGenerateGroup}
+                    nodes={nodes}
+                    connections={connections}
+                    effectiveConfig={effectiveConfig}
+                    onClose={() => setBatchGenerateGroupId(null)}
+                    onConfirm={(payload) => void handleBatchGenerateGroup(payload)}
                 />
 
                 {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={(crop) => void cropImageNode(cropNode!, crop)} /> : null}

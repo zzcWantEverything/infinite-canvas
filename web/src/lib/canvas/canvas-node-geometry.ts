@@ -49,7 +49,7 @@ export function snapNodesIntoGroup(movedIds: Set<string>, nodes: CanvasNodeData[
 }
 
 export const GROUP_WRAP_PADDING = 24;
-export const GROUP_WRAP_TOP_PADDING = 52;
+export const GROUP_WRAP_TOP_PADDING = 80;
 
 function selectedGroupIds(selectedIds: Set<string>, nodes: CanvasNodeData[]) {
     return new Set(nodes.filter((node) => selectedIds.has(node.id) && node.type === CanvasNodeType.Group).map((node) => node.id));
