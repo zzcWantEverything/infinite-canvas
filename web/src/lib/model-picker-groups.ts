@@ -39,8 +39,8 @@ const DYNAMIC_PROMO_PATTERN = /^model-\d+$/;
 const PROMO_GROUP_LABEL = "特惠优选";
 const PROMO_GROUP_KEY = `override:${PROMO_GROUP_LABEL}`;
 const DAILY_PROMO_GROUP_LABEL = "今日特惠";
-// 新上架的两款 DD Seedance 2.5 归入「特惠优选」并固定排在最顶部。
-const PINNED_TOP_VIDEO_MODELS = ["seedance_v2.5", "seedance_v2.5_full"];
+// 置顶视频模型统一归入「特惠优选」并按列表顺序固定排在最顶部。
+const PINNED_TOP_VIDEO_MODELS = ["sd-2.5-flash-720-fixed", "seedance_v2.5", "seedance_v2.5_full"];
 
 function bareOptionName(value: string) {
     const idx = value.indexOf("::");
