@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Alert, Button, Checkbox, Modal, Tag } from "antd";
-import { ChevronDown, ChevronUp, Clapperboard, Link2, Settings2, Sparkles } from "lucide-react";
+import { Button, Checkbox, Modal, Tag } from "antd";
+import { AlertCircle, ChevronDown, ChevronUp, Clapperboard, Link2, Settings2, Sparkles } from "lucide-react";
 
 import { ModelPicker } from "@/components/model-picker";
 import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/components/video-settings-panel";
@@ -285,45 +285,174 @@ export function CanvasGroupBatchGenerateModal({
             }
         >
             <div className="flex flex-col gap-3.5 pt-1" data-canvas-no-zoom>
-                {/* Prominent confirmation prompt matching user's requested wording */}
-                <Alert
-                    type={targetNodes.length > 0 ? "info" : "warning"}
-                    showIcon
-                    message={
-                        targetNodes.length > 0 ? (
-                            <div className="text-sm font-medium leading-6">
-                                是否使用 <span className="font-semibold text-amber-500">「{modelDisplayName}」</span> 模型，
-                                <span className="font-semibold text-blue-500">「{paramsSummary}」</span> 参数，
-                                一键生成以下 <span className="font-semibold text-emerald-500">{targetNodes.length}</span> 个视频？
-                            </div>
-                        ) : (
-                            <div className="text-sm font-medium">
-                                当前组内没有待生成的视频节点（请确认节点已填写提示词，或勾选下方重新生成已完成视频）。
-                            </div>
-                        )
-                    }
-                    description={
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
-                            <Tag color="blue" className="!m-0">组内共 {memberVideos.length} 个视频节点</Tag>
-                            <Tag color="green" className="!m-0">待生成 {categorized.pending.length} 个</Tag>
-                            {categorized.running.length > 0 ? (
-                                <Tag color="processing" className="!m-0">
-                                    跳过生成中 {categorized.running.length} 个
-                                </Tag>
-                            ) : null}
-                            {categorized.completed.length > 0 ? (
-                                <Tag color="default" className="!m-0">
-                                    已生成 {categorized.completed.length} 个
-                                </Tag>
-                            ) : null}
-                            {categorized.noPrompt.length > 0 ? (
-                                <Tag color="orange" className="!m-0">
-                                    无提示词跳过 {categorized.noPrompt.length} 个
-                                </Tag>
-                            ) : null}
+                {/* Clean theme-aware confirmation summary card */}
+                <div
+                    className="rounded-xl border px-4 py-3.5"
+                    style={{
+                        background:
+                            targetNodes.length > 0
+                                ? colorTheme === "dark"
+                                    ? "rgba(255, 255, 255, 0.04)"
+                                    : "#faf8f5"
+                                : colorTheme === "dark"
+                                  ? "rgba(245, 158, 11, 0.08)"
+                                  : "#fffbeb",
+                        borderColor:
+                            targetNodes.length > 0
+                                ? colorTheme === "dark"
+                                    ? "rgba(255, 255, 255, 0.1)"
+                                    : "#e7e2da"
+                                : colorTheme === "dark"
+                                  ? "rgba(245, 158, 11, 0.28)"
+                                  : "#fde68a",
+                        color: theme.node.text,
+                    }}
+                >
+                    <div className="flex items-start gap-2.5">
+                        <div
+                            className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg"
+                            style={{
+                                background:
+                                    targetNodes.length > 0
+                                        ? colorTheme === "dark"
+                                            ? "rgba(245, 158, 11, 0.16)"
+                                            : "rgba(245, 158, 11, 0.12)"
+                                        : "rgba(245, 158, 11, 0.18)",
+                                color: colorTheme === "dark" ? "#fbbf24" : "#d97706",
+                            }}
+                        >
+                            {targetNodes.length > 0 ? (
+                                <Sparkles className="size-4" />
+                            ) : (
+                                <AlertCircle className="size-4" />
+                            )}
                         </div>
-                    }
-                />
+                        <div className="min-w-0 flex-1">
+                            {targetNodes.length > 0 ? (
+                                <div className="text-[14px] leading-7">
+                                    <span>是否使用</span>
+                                    <span
+                                        className="mx-1.5 inline-flex items-center rounded-md px-2 py-0.5 text-[13px] font-semibold leading-5"
+                                        style={{
+                                            background:
+                                                colorTheme === "dark"
+                                                    ? "rgba(245, 158, 11, 0.16)"
+                                                    : "rgba(245, 158, 11, 0.12)",
+                                            color: colorTheme === "dark" ? "#fbbf24" : "#b45309",
+                                        }}
+                                    >
+                                        {modelDisplayName}
+                                    </span>
+                                    <span>模型，</span>
+                                    <span
+                                        className="mx-1.5 inline-flex items-center rounded-md px-2 py-0.5 text-[13px] font-medium leading-5"
+                                        style={{
+                                            background:
+                                                colorTheme === "dark"
+                                                    ? "rgba(255, 255, 255, 0.08)"
+                                                    : "rgba(15, 23, 42, 0.06)",
+                                            color: theme.node.text,
+                                        }}
+                                    >
+                                        {paramsSummary}
+                                    </span>
+                                    <span>参数，一键生成以下</span>
+                                    <span
+                                        className="mx-1.5 inline-flex items-center rounded-md px-2 py-0.5 text-[13px] font-semibold leading-5"
+                                        style={{
+                                            background:
+                                                colorTheme === "dark"
+                                                    ? "rgba(16, 185, 129, 0.18)"
+                                                    : "rgba(16, 185, 129, 0.12)",
+                                            color: colorTheme === "dark" ? "#34d399" : "#047857",
+                                        }}
+                                    >
+                                        {targetNodes.length} 个
+                                    </span>
+                                    <span>视频？</span>
+                                </div>
+                            ) : (
+                                <div className="text-sm font-medium leading-6">
+                                    当前组内没有待生成的视频节点，请确认节点已填写提示词，或勾选下方重新生成已完成视频。
+                                </div>
+                            )}
+
+                            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+                                <span
+                                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5"
+                                    style={{
+                                        background:
+                                            colorTheme === "dark"
+                                                ? "rgba(255, 255, 255, 0.06)"
+                                                : "rgba(15, 23, 42, 0.05)",
+                                        color: theme.node.muted,
+                                    }}
+                                >
+                                    <span className="size-1.5 rounded-full bg-neutral-400" />
+                                    组内共 {memberVideos.length} 个视频
+                                </span>
+                                <span
+                                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium"
+                                    style={{
+                                        background:
+                                            colorTheme === "dark"
+                                                ? "rgba(16, 185, 129, 0.14)"
+                                                : "rgba(16, 185, 129, 0.1)",
+                                        color: colorTheme === "dark" ? "#34d399" : "#047857",
+                                    }}
+                                >
+                                    <span className="size-1.5 rounded-full bg-emerald-500" />
+                                    本次待提交 {targetNodes.length} 个
+                                </span>
+                                {categorized.running.length > 0 ? (
+                                    <span
+                                        className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5"
+                                        style={{
+                                            background:
+                                                colorTheme === "dark"
+                                                    ? "rgba(59, 130, 246, 0.14)"
+                                                    : "rgba(59, 130, 246, 0.1)",
+                                            color: colorTheme === "dark" ? "#60a5fa" : "#1d4ed8",
+                                        }}
+                                    >
+                                        <span className="size-1.5 rounded-full bg-blue-500" />
+                                        跳过生成中 {categorized.running.length} 个
+                                    </span>
+                                ) : null}
+                                {categorized.completed.length > 0 ? (
+                                    <span
+                                        className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5"
+                                        style={{
+                                            background:
+                                                colorTheme === "dark"
+                                                    ? "rgba(255, 255, 255, 0.06)"
+                                                    : "rgba(15, 23, 42, 0.05)",
+                                            color: theme.node.muted,
+                                        }}
+                                    >
+                                        <span className="size-1.5 rounded-full bg-neutral-400" />
+                                        已生成 {categorized.completed.length} 个
+                                    </span>
+                                ) : null}
+                                {categorized.noPrompt.length > 0 ? (
+                                    <span
+                                        className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5"
+                                        style={{
+                                            background:
+                                                colorTheme === "dark"
+                                                    ? "rgba(245, 158, 11, 0.14)"
+                                                    : "rgba(245, 158, 11, 0.12)",
+                                            color: colorTheme === "dark" ? "#fbbf24" : "#b45309",
+                                        }}
+                                    >
+                                        <span className="size-1.5 rounded-full bg-amber-500" />
+                                        无提示词跳过 {categorized.noPrompt.length} 个
+                                    </span>
+                                ) : null}
+                            </div>
+                        </div>
+                    </div>
+                </div>
 
                 {/* Model & Parameter selector (unified override for all submitted videos) */}
                 <div className="rounded-xl border border-neutral-500/20 p-3">
