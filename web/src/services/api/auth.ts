@@ -136,7 +136,38 @@ export async function fetchCurrentUser(baseUrl: string, token: string): Promise<
 
 // ── API Key 管理 ──────────────────────────────────────────
 
-export type UserToken = { id: number; key: string; name?: string; status?: number };
+export type UserToken = {
+    id: number;
+    key: string;
+    name?: string;
+    status?: number;
+    created_time?: number;
+    accessed_time?: number;
+    expired_time?: number;
+    remain_quota?: number;
+    used_quota?: number;
+    unlimited_quota?: boolean;
+    model_limits_enabled?: boolean;
+    model_limits?: string;
+    allow_ips?: string;
+    group?: string;
+};
+
+export type CreateUserTokenInput = {
+    name: string;
+    remain_quota: number;
+    expired_time: number;
+    unlimited_quota: boolean;
+    model_limits_enabled: boolean;
+    model_limits: string;
+    allow_ips?: string;
+    group?: string;
+};
+
+export type UpdateUserTokenInput = CreateUserTokenInput & {
+    id: number;
+    status?: number;
+};
 
 /**
  * new-api 的 `/api/token/` 列表接口把 key 打码成 `abcd**********wxyz`（模型层 MaskTokenKey），
@@ -144,7 +175,7 @@ export type UserToken = { id: number; key: string; name?: string; status?: numbe
  */
 export async function fetchUserTokens(baseUrl: string, token: string): Promise<UserToken[]> {
     const res = await axios.get<{ success: boolean; data?: { items?: UserToken[] } | UserToken[] | null }>(
-        authApiUrl(baseUrl, "/api/token/"),
+        authApiUrl(baseUrl, "/api/token/?p=0&size=100"),
         { headers: { Authorization: `Bearer ${token}` }, requiresAuth: true },
     );
     const data = res.data.data;
@@ -152,6 +183,75 @@ export async function fetchUserTokens(baseUrl: string, token: string): Promise<U
     if (Array.isArray(data)) return data;
     if (Array.isArray((data as { items?: unknown[] }).items)) return (data as { items: UserToken[] }).items;
     return [];
+}
+
+/** 创建自定义 API 密钥（`POST /api/token/`）。 */
+export async function createUserApiToken(baseUrl: string, token: string, input: CreateUserTokenInput): Promise<void> {
+    const res = await axios.post<{ success: boolean; message?: string }>(
+        authApiUrl(baseUrl, "/api/token/"),
+        {
+            name: input.name.trim(),
+            remain_quota: input.unlimited_quota ? 0 : Math.max(0, Math.round(input.remain_quota)),
+            expired_time: input.expired_time,
+            unlimited_quota: input.unlimited_quota,
+            model_limits_enabled: input.model_limits_enabled,
+            model_limits: input.model_limits_enabled ? input.model_limits : "",
+            allow_ips: input.allow_ips?.trim() || "",
+            allow_user_quota_query: true,
+            group: input.group || "default",
+            auto_groups: [],
+            cross_group_retry: false,
+        },
+        { headers: { Authorization: `Bearer ${token}` }, requiresAuth: true },
+    );
+    if (!res.data.success) throw new Error(res.data.message || "创建 API Key 失败");
+}
+
+/** 更新 API 密钥配置（`PUT /api/token/`）。 */
+export async function updateUserApiToken(baseUrl: string, token: string, input: UpdateUserTokenInput): Promise<void> {
+    const res = await axios.put<{ success: boolean; message?: string }>(
+        authApiUrl(baseUrl, "/api/token/"),
+        {
+            id: input.id,
+            name: input.name.trim(),
+            status: input.status ?? 1,
+            remain_quota: input.unlimited_quota ? 0 : Math.max(0, Math.round(input.remain_quota)),
+            expired_time: input.expired_time,
+            unlimited_quota: input.unlimited_quota,
+            model_limits_enabled: input.model_limits_enabled,
+            model_limits: input.model_limits_enabled ? input.model_limits : "",
+            allow_ips: input.allow_ips?.trim() || "",
+            group: input.group || "default",
+            auto_groups: [],
+            cross_group_retry: false,
+        },
+        { headers: { Authorization: `Bearer ${token}` }, requiresAuth: true },
+    );
+    if (!res.data.success) throw new Error(res.data.message || "更新 API Key 失败");
+}
+
+/** 启用或禁用 API 密钥（`PUT /api/token/?status_only=true`）。 */
+export async function updateUserApiTokenStatus(
+    baseUrl: string,
+    token: string,
+    tokenId: number,
+    status: 1 | 2,
+): Promise<void> {
+    const res = await axios.put<{ success: boolean; message?: string }>(
+        authApiUrl(baseUrl, "/api/token/?status_only=true"),
+        { id: tokenId, status },
+        { headers: { Authorization: `Bearer ${token}` }, requiresAuth: true },
+    );
+    if (!res.data.success) throw new Error(res.data.message || "修改密钥状态失败");
+}
+
+/** 删除 API 密钥（`DELETE /api/token/{id}`）。 */
+export async function deleteUserApiToken(baseUrl: string, token: string, tokenId: number): Promise<void> {
+    const res = await axios.delete<{ success: boolean; message?: string }>(
+        authApiUrl(baseUrl, `/api/token/${tokenId}`),
+        { headers: { Authorization: `Bearer ${token}` }, requiresAuth: true },
+    );
+    if (!res.data.success) throw new Error(res.data.message || "删除 API Key 失败");
 }
 
 /** 取令牌的完整明文 key（`POST /api/token/{id}/key`），失败返回空串。 */

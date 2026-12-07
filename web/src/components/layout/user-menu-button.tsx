@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { App, Avatar, Dropdown } from "antd";
-import { FolderOpen, Globe, LogOut, Moon, Sun, User } from "lucide-react";
+import { FolderOpen, Globe, KeyRound, LogOut, Moon, Sun, User } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
@@ -60,8 +60,14 @@ export function UserMenuButton() {
         {
             key: "profile",
             icon: menuIcon(<User className="size-4" />),
-            label: "钱包",
+            label: "个人中心 / 钱包",
             onClick: () => navigate("/profile"),
+        },
+        {
+            key: "video-api",
+            icon: menuIcon(<KeyRound className="size-4" />),
+            label: "视频 API 密钥",
+            onClick: () => navigate("/profile?tab=api"),
         },
         {
             key: "assets",
