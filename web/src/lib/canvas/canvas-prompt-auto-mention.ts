@@ -1,10 +1,14 @@
 import {
     buildCanvasResourceReferences,
+    endsWithDisplayName,
     getGroupResourceNodes,
+    normalizeCanvasAssetName,
     type CanvasResourceKind,
     type CanvasResourceReference,
 } from "@/lib/canvas/canvas-resource-references";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+
+export { normalizeCanvasAssetName };
 
 export type AutoMentionCandidate = {
     nodeId: string;
@@ -48,21 +52,10 @@ export type AutoMentionAnalysis = {
     signature: string;
 };
 
-const MEDIA_EXTENSION_PATTERN =
-    /\.(?:png|jpe?g|webp|gif|bmp|svg|avif|heic|heif|mp4|mov|webm|mkv|avi|m4v|mp3|wav|m4a|aac|ogg|flac|txt|md)$/i;
-
 const CONFIG_TOKEN_PREFIX = "@[node:";
 const ASCII_WORD_CHAR = /[A-Za-z0-9_]/;
 const EMAIL_LOCAL_PREV_CHAR = /[A-Za-z0-9._-]/;
 const UNMATCHED_TOKEN_PATTERN = /^([^\s@，。！？、；：（）【】《》“”‘’,.!?;:()\[\]{}]{1,24})/;
-
-/** 去掉常见图片/视频/音频/文本扩展名，便于 `@李时珍` 自动命中 `李时珍.png`。 */
-export function normalizeCanvasAssetName(title: string): string {
-    const trimmed = title.trim();
-    if (!trimmed) return "";
-    const stripped = trimmed.replace(MEDIA_EXTENSION_PATTERN, "").trim();
-    return stripped || trimmed;
-}
 
 function collectConnectedResourceIds(connectedNodes: CanvasNodeData[], allNodes: CanvasNodeData[]): Set<string> {
     const ids = new Set<string>();
@@ -260,8 +253,9 @@ export function analyzePromptAutoMentions(
 }
 
 /**
- * 按用户确认的映射表把提示词里的 `@素材名` 单遍替换为目标引用标签
- * （普通节点为 `图片1`/`视频 1`/`音频 1`，配置节点为 `@[node:id]`）。
+ * 按用户确认的映射表把提示词里的 `@素材名` 单遍转换为「原文字 + 引用标签」
+ * （例如 `@乔宁护士C01` → `乔宁护士C01 图片1` 或 `乔宁护士C01 @[node:id]`）：
+ * 既让原文字和图片/视频缩略图同时展示，也在后续删除或断开素材时完整保留原文字。
  */
 export function applyAutoMentionReplacements(
     prompt: string,
@@ -284,7 +278,14 @@ export function applyAutoMentionReplacements(
         if (!replacement) {
             out += span.rawText;
         } else {
-            out += replacement;
+            const displayText = span.displayName.trim();
+            const isSameAsLabel = displayText.toLowerCase() === replacement.trim().toLowerCase();
+            if (displayText && !isSameAsLabel && !endsWithDisplayName(out, displayText)) {
+                out += `${displayText} ${replacement}`;
+            } else {
+                const needLeadingSpace = out.length > 0 && !/[\s\u00A0]$/.test(out) && endsWithDisplayName(out, displayText);
+                out += needLeadingSpace ? ` ${replacement}` : replacement;
+            }
             const nextChar = prompt[span.end] || "";
             // 若替换后的标签以数字结尾（如「图片1」），后面紧跟数字时补一个空格，防止粘连成「图片10」。
             if (/\d$/.test(replacement) && /^\d/.test(nextChar)) {

@@ -146,10 +146,80 @@ function resourceKind(node: CanvasNodeData): CanvasResourceKind | null {
     return getNodeDefinition(node.type)?.resource?.(node)?.kind || null;
 }
 
+const MEDIA_EXTENSION_PATTERN =
+    /\.(?:png|jpe?g|webp|gif|bmp|svg|avif|heic|heif|mp4|mov|webm|mkv|avi|m4v|mp3|wav|m4a|aac|ogg|flac|txt|md)$/i;
+
+const GENERIC_ASSET_TITLES = new Set([
+    "图片",
+    "空图片节点",
+    "图片节点",
+    "参考图",
+    "视频",
+    "空视频节点",
+    "视频节点",
+    "参考视频",
+    "音频",
+    "空音频节点",
+    "音频节点",
+    "参考音频",
+    "文本",
+    "文本节点",
+    "未命名节点",
+    "组",
+    "image",
+    "empty image node",
+    "reference images",
+    "video",
+    "empty video node",
+    "reference videos",
+    "audio",
+    "empty audio node",
+    "reference audio",
+    "text",
+    "untitled node",
+    "group",
+]);
+
+const CONFIG_NODE_TOKEN_PATTERN = /@\[node:([^\]]+)\]/g;
+
+/** 去掉常见图片/视频/音频/文本扩展名，便于 `@李时珍` 自动命中 `李时珍.png`，并在提示词里保留干净素材名。 */
+export function normalizeCanvasAssetName(title: string): string {
+    const trimmed = title.trim();
+    if (!trimmed) return "";
+    const stripped = trimmed.replace(MEDIA_EXTENSION_PATTERN, "").trim();
+    return stripped || trimmed;
+}
+
+/** 返回值得在提示词中保留展示的素材名称；若是“空图片节点/图片1”这类泛化占位名则返回空串。 */
+export function meaningfulAssetDisplayName(title: string | undefined, label = ""): string {
+    const cleaned = normalizeCanvasAssetName(title || "");
+    if (!cleaned) return "";
+    const lower = cleaned.toLowerCase();
+    if (label && lower === label.trim().toLowerCase()) return "";
+    if (GENERIC_ASSET_TITLES.has(lower)) return "";
+    return cleaned;
+}
+
+/** 判断提示词前文末尾（忽略末尾空白）是否已经紧挨着指定素材名称，避免重复插入同名文字。 */
+export function endsWithDisplayName(text: string, displayName: string): boolean {
+    const trimmedName = displayName.trim();
+    if (!trimmedName) return false;
+    const trimmedText = text.replace(/[\s\u00A0]+$/, "");
+    if (!trimmedText || trimmedText.length < trimmedName.length) return false;
+    const tail = trimmedText.slice(trimmedText.length - trimmedName.length);
+    if (tail.toLowerCase() !== trimmedName.toLowerCase()) return false;
+    if (/^[A-Za-z0-9_]/.test(trimmedName) && trimmedText.length > trimmedName.length) {
+        const prevChar = trimmedText[trimmedText.length - trimmedName.length - 1];
+        if (/[A-Za-z0-9_]/.test(prevChar)) return false;
+    }
+    return true;
+}
+
 /**
- * 在引用节点被删除/断开或顺序变化后，把提示词里旧的编号标签（如「图片1」「图片2」）
- * 单遍映射到新的编号；已被移除的引用则从提示词中连同多余空白一并清理，
- * 防止剩余节点补位后语义错位或退化成纯文本标签。
+ * 在引用节点被删除/断开或顺序变化后，把提示词里旧的编号标签（如「图片1」「参考视频 1」）
+ * 单遍映射到新的编号；已被移除的引用不再连带抹掉文字：
+ * - 若标签前已经保留了对应素材文字（如「乔宁护士C01 图片1」），只去掉失效标签并整理多余空格，保持原文字完好；
+ * - 若旧提示词里仅有孤立标签（如「图片1」），则回退还原为素材名称文字，避免删图后字也丢了。
  */
 export function remapPromptReferences(
     prompt: string,
@@ -162,6 +232,7 @@ export function remapPromptReferences(
     if (!activePrev.length) return prompt;
 
     const nextLabelByNodeId = new Map(activeNext.map((item) => [item.nodeId, item.label]));
+    const prevByLabel = new Map(activePrev.map((item) => [item.label, item]));
     const replacements = new Map<string, string | null>();
     for (const prev of activePrev) {
         const nextLabel = nextLabelByNodeId.get(prev.nodeId) ?? null;
@@ -174,10 +245,6 @@ export function remapPromptReferences(
         labels.map((label) => `${escapeRegExp(label)}${/\d$/.test(label) ? "(?!\\d)" : ""}`).join("|"),
         "g",
     );
-
-    const isSpace = (ch: string) => ch === " " || ch === "\u00A0";
-    const isBoundaryOrCjkPunct = (ch: string) => !ch || /[\s，。！？、；：（）【】《》“”‘’,.!?;:()\[\]]/.test(ch);
-    const isClosingOrTrailingPunct = (ch: string) => !ch || ch === "\n" || /[，。！？、；：（）【】《》“”‘’,.!?;:)\]]/.test(ch);
 
     let out = "";
     let lastIndex = 0;
@@ -203,19 +270,22 @@ export function remapPromptReferences(
             continue;
         }
 
-        // 被移除的引用：顺手收掉相邻多余的一个普通空格（保留换行与标点结构）。
-        const prevChar = out[out.length - 1] || "";
-        const nextChar = prompt[end] || "";
-        if (isSpace(nextChar) && (!out || isBoundaryOrCjkPunct(prevChar))) {
-            lastIndex = end + 1;
-        } else if (out.length > 0 && isSpace(prevChar) && isClosingOrTrailingPunct(nextChar)) {
-            out = out.slice(0, -1);
+        const prevRef = prevByLabel.get(matched);
+        const rawTitle = (prevRef?.title || "").trim();
+        const fallbackName = meaningfulAssetDisplayName(rawTitle, matched);
+        const alreadyPresent =
+            (fallbackName && endsWithDisplayName(out, fallbackName)) ||
+            (rawTitle && endsWithDisplayName(out, rawTitle));
+        if (fallbackName && !alreadyPresent) {
+            out += fallbackName;
             lastIndex = end;
-        } else if (out.length > 0 && isSpace(prevChar) && isSpace(nextChar)) {
-            lastIndex = end + 1;
-        } else {
-            lastIndex = end;
+            continue;
         }
+
+        // 前文已保留对应文字（或无可用名称）：只清理失效引用标签并顺手收掉多余空格。
+        const stripped = stripRemovedTokenSpaces(out, prompt, end);
+        out = stripped.out;
+        lastIndex = stripped.nextIndex;
     }
 
     out += prompt.slice(lastIndex);
@@ -223,8 +293,84 @@ export function remapPromptReferences(
 }
 
 /**
- * 节点连线/分组关系变化时，同步重写受影响节点提示词里的引用编号。
- * 配置节点已使用稳定的 `@[node:id]` 令牌，不依赖顺序编号，直接跳过。
+ * 配置节点使用 `@[node:id]` 令牌：当引用的素材节点被删除或断开连线时，
+ * 清理失效令牌并保持原文字不丢失（若前文已有同名文字则只去令牌，否则还原素材名称）。
+ */
+export function reconcileConfigComposerReferences(
+    composerContent: string,
+    previousInputNodes: CanvasNodeData[],
+    nextInputNodes: CanvasNodeData[],
+): string {
+    if (!composerContent || !composerContent.includes("@[node:")) return composerContent;
+    const prevById = new Map(previousInputNodes.map((node) => [node.id, node]));
+    const nextIds = new Set(nextInputNodes.map((node) => node.id));
+    let hasRemoved = false;
+    for (const prev of previousInputNodes) {
+        if (!nextIds.has(prev.id)) {
+            hasRemoved = true;
+            break;
+        }
+    }
+    if (!hasRemoved) return composerContent;
+
+    let out = "";
+    let lastIndex = 0;
+
+    for (const match of composerContent.matchAll(CONFIG_NODE_TOKEN_PATTERN)) {
+        if (match.index === undefined) continue;
+        const start = match.index;
+        if (start < lastIndex) continue;
+        const refNodeId = match[1];
+        const end = start + match[0].length;
+        out += composerContent.slice(lastIndex, start);
+
+        if (nextIds.has(refNodeId) || !prevById.has(refNodeId)) {
+            out += match[0];
+            lastIndex = end;
+            continue;
+        }
+
+        const prevRefNode = prevById.get(refNodeId);
+        const rawTitle = (prevRefNode?.title || "").trim();
+        const fallbackName = meaningfulAssetDisplayName(rawTitle, "");
+        const alreadyPresent =
+            (fallbackName && endsWithDisplayName(out, fallbackName)) ||
+            (rawTitle && endsWithDisplayName(out, rawTitle));
+        if (fallbackName && !alreadyPresent) {
+            out += fallbackName;
+            lastIndex = end;
+            continue;
+        }
+
+        const stripped = stripRemovedTokenSpaces(out, composerContent, end);
+        out = stripped.out;
+        lastIndex = stripped.nextIndex;
+    }
+
+    out += composerContent.slice(lastIndex);
+    return out;
+}
+
+function stripRemovedTokenSpaces(out: string, source: string, end: number) {
+    const isSpace = (ch: string) => ch === " " || ch === "\u00A0";
+    const isBoundaryOrCjkPunct = (ch: string) => !ch || /[\s，。！？、；：（）【】《》“”‘’,.!?;:()\[\]]/.test(ch);
+    const isClosingOrTrailingPunct = (ch: string) => !ch || ch === "\n" || /[，。！？、；：（）【】《》“”‘’,.!?;:)\]]/.test(ch);
+    const prevChar = out[out.length - 1] || "";
+    const nextChar = source[end] || "";
+    if (isSpace(nextChar) && (!out || isBoundaryOrCjkPunct(prevChar))) {
+        return { out, nextIndex: end + 1 };
+    }
+    if (out.length > 0 && isSpace(prevChar) && isClosingOrTrailingPunct(nextChar)) {
+        return { out: out.slice(0, -1), nextIndex: end };
+    }
+    if (out.length > 0 && isSpace(prevChar) && isSpace(nextChar)) {
+        return { out, nextIndex: end + 1 };
+    }
+    return { out, nextIndex: end };
+}
+
+/**
+ * 节点连线/分组关系变化时，同步重写受影响节点提示词里的引用编号与配置节点的失效引用令牌。
  */
 export function reconcileNodePromptsOnReferenceChange(
     prevNodes: CanvasNodeData[],
@@ -236,9 +382,20 @@ export function reconcileNodePromptsOnReferenceChange(
     let changed = false;
 
     const updatedNodes = nextNodes.map((node) => {
-        if (node.type === CanvasNodeType.Config) return node;
         const prevNode = prevNodeById.get(node.id);
         if (!prevNode) return node;
+
+        if (node.type === CanvasNodeType.Config) {
+            const composerContent = node.metadata?.composerContent;
+            if (!composerContent || !composerContent.includes("@[node:")) return node;
+            const prevInputs = getContextInputNodes(prevNode.id, prevNodes, prevConnections);
+            if (!prevInputs.length) return node;
+            const nextInputs = getContextInputNodes(node.id, nextNodes, nextConnections);
+            const remapped = reconcileConfigComposerReferences(composerContent, prevInputs, nextInputs);
+            if (remapped === composerContent) return node;
+            changed = true;
+            return { ...node, metadata: { ...node.metadata, composerContent: remapped } };
+        }
 
         const isTextNode = node.type === CanvasNodeType.Text;
         const meta = node.metadata;

@@ -125,12 +125,12 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
         return () => {
             alive = false;
         };
-    }, [session?.baseUrl]);
+    }, [session?.baseUrl, session?.user?.id]);
 
     // 条目副标题（参考素材上限）+ 右侧价位。只写模型真正声明过的东西：目录里没写的字段
     // 当「没声明」跳过，不编成「不支持」，否则会把能传视频的模型标成不能传。
     const optionSummaries = useMemo(() => {
-        const summaries = new Map<string, { detail: string; price: string; stockRemaining: number | null; sortPrice: number | null }>();
+        const summaries = new Map<string, { detail: string; price: string; stockRemaining: number | null; sortPrice: number | null; billingUnit: "call" | "second" | null }>();
         const unsupported = t("settingsPanels.model.detailUnsupported");
         for (const option of options) {
             const name = modelOptionName(option);
@@ -158,13 +158,21 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                         ? estimate.value * 5
                         : estimate.value
                     : null;
+            const capUnit = catalogVariant(name)?.capabilities?.billingUnit;
+            const billingUnit: "call" | "second" | null =
+                estimate?.unit ??
+                (capUnit === "second" || (capUnit === "token" && capability === "video")
+                    ? "second"
+                    : capUnit === "request"
+                      ? "call"
+                      : null);
             const stockRemaining = catalogVariantStock(name)?.remaining ?? null;
-            if (parts.length || price || stockRemaining !== null || sortPrice !== null) {
-                summaries.set(option, { detail: parts.join(" · "), price, stockRemaining, sortPrice });
+            if (parts.length || price || stockRemaining !== null || sortPrice !== null || billingUnit !== null) {
+                summaries.set(option, { detail: parts.join(" · "), price, stockRemaining, sortPrice, billingUnit });
             }
         }
         return summaries;
-    }, [options, pricing, catalogVersion, t, config.vquality, config.size]);
+    }, [options, pricing, catalogVersion, t, config.vquality, config.size, capability]);
 
     const optionGroups = useMemo(
         () =>
@@ -172,12 +180,14 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 options.map((option) => {
                     const name = modelOptionName(option);
                     const card = catalogGroupOf(name);
+                    const summary = optionSummaries.get(option);
                     return {
                         value: option,
                         name,
                         card: card ? { key: card.model, displayName: card.display_name, variantCount: card.variants.length } : null,
                         variantDisplayName: catalogVariant(name)?.display_name ?? null,
-                        sortPrice: optionSummaries.get(option)?.sortPrice ?? null,
+                        sortPrice: summary?.sortPrice ?? null,
+                        billingUnit: summary?.billingUnit ?? null,
                     };
                 }),
                 { sortVideoItems: capability === "video" },
@@ -263,7 +273,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             </SelectTrigger>
             <SelectContent
                 data-canvas-no-zoom
-                className="z-[1200] w-[26rem] max-w-[calc(100vw-24px)] rounded-xl border border-border/70 bg-popover p-1 shadow-xl"
+                className="z-[1200] max-h-[min(var(--radix-select-content-available-height),24rem)] w-[26rem] max-w-[calc(100vw-24px)] rounded-xl border border-border/70 bg-popover p-1 shadow-xl"
                 position="popper"
                 align="start"
                 side="bottom"
@@ -277,7 +287,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                     </SelectItem>
                 ) : null}
                 {optionGroups.length ? (
-                    optionGroups.map((group) => {
+                    optionGroups.map((group, groupIndex) => {
                         if (!group.header) {
                             const only = group.items[0];
                             const summary = optionSummaries.get(only.value);
@@ -288,8 +298,8 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                             );
                         }
                         return (
-                            <SelectGroup key={group.key}>
-                                <SelectLabel>{group.label}</SelectLabel>
+                            <SelectGroup key={group.key} className={cn(groupIndex > 0 && "mt-1 border-t border-border/50 pt-1.5")}>
+                                <SelectLabel className="font-medium text-muted-foreground/90">{group.label}</SelectLabel>
                                 {group.items.map((item) => {
                                     const summary = optionSummaries.get(item.value);
                                     return (
@@ -350,25 +360,42 @@ function isVideoModel(name: string): boolean {
     return guessCapability(name) === "video";
 }
 
+const RESOLUTION_TIER_ORDER = ["480", "720", "1080", "2k", "4k"];
+
+function sortResolutionTiers(tiers: string[]): string[] {
+    return [...tiers].sort((a, b) => {
+        const ia = RESOLUTION_TIER_ORDER.indexOf(a.toLowerCase());
+        const ib = RESOLUTION_TIER_ORDER.indexOf(b.toLowerCase());
+        const ra = ia >= 0 ? ia : RESOLUTION_TIER_ORDER.length;
+        const rb = ib >= 0 ? ib : RESOLUTION_TIER_ORDER.length;
+        return ra - rb;
+    });
+}
+
 /**
- * 报哪一档的分辨率价。以前固定取模型最低档，于是「0.18/秒」的下拉报价和面板里
- * 按 720P 算出来的实价对不上（0.12 vs 0.21）。现在优先用用户在视频面板里当前选的
- * 档位，模型不支持该档时才退回它自己的最低档。
+ * 下拉报价使用的分辨率档位：
+ * - 视频模型：始终取该模型支持的最低清晰度档（480 < 720 < 1080 < 2k < 4k），
+ *   确保下拉展示最低起售价、且与默认落档一致；
+ * - 图片模型：优先按当前选择的尺寸档位报价。
  */
-function optionResolution(modelName: string, entry: PricingModelEntry, preferred?: string) {
+function optionResolution(modelName: string, entry: PricingModelEntry, preferred?: string, isImage = false) {
     const capability = videoModelCapability(modelName);
-    const tiers = capability?.resolutions.length
+    const rawTiers = capability?.resolutions.length
         ? capability.resolutions
         : Array.isArray(entry.usageSchema?.resolution?.enum)
           ? entry.usageSchema.resolution.enum.map((value) => String(value).replace(/p$/i, ""))
           : [];
-    // 指定了默认档的模型（分档价差大）永远按那一档报价，和选中模型后落到的档位一致。
-    const forced = videoModelDefaultResolution(modelName);
-    if (forced && tiers.includes(forced)) return forced;
+    const tiers = isImage ? rawTiers : sortResolutionTiers(rawTiers);
+    if (!isImage) {
+        if (tiers.length) return tiers[0];
+        const fallback = videoModelDefaultResolution(modelName);
+        if (fallback) return fallback;
+        return "480";
+    }
     const wanted = String(preferred || "").replace(/p$/i, "");
     if (wanted && tiers.includes(wanted)) return wanted;
     if (tiers.length) return tiers[0];
-    return "720";
+    return "1k";
 }
 
 /**
@@ -385,7 +412,7 @@ function estimateOptionPrice(entry: PricingModelEntry, modelName: string, ratio:
               return scale === "auto" ? "1k" : scale;
           })()
         : preferredResolution;
-    const resolution = optionResolution(modelName, entry, preferredTier);
+    const resolution = optionResolution(modelName, entry, preferredTier, isImage);
     const billingUnit = catalogVariant(modelName)?.capabilities?.billingUnit;
     const isVideoToken = billingUnit === "token" && capabilityOf(modelName) === "video";
     const aspect = inferVideoRatio(preferredSize || "auto");

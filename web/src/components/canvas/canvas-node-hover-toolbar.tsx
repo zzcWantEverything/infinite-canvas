@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { App, Modal, Segmented, Tooltip } from "antd";
-import { Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, MessageSquare, Minus, Music2, Pencil, Plus, RefreshCw, Settings2, Sparkles, Trash2, Ungroup, Upload, Video } from "lucide-react";
+import { Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, ListOrdered, MessageSquare, Minus, Music2, Pencil, Plus, RefreshCw, Settings2, Sparkles, Trash2, Ungroup, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -40,7 +40,10 @@ type CanvasNodeHoverToolbarProps = {
     onDelete: (node: CanvasNodeData) => void;
     onUngroup?: (node: CanvasNodeData) => void;
     groupVideoCount?: number;
+    groupImageCount?: number;
+    groupMemberCount?: number;
     onBatchGenerateGroup?: (node: CanvasNodeData) => void;
+    onBatchRenameGroup?: (node: CanvasNodeData) => void;
     extraTools?: CanvasNodeToolbarItem[];
 };
 
@@ -81,7 +84,10 @@ export function CanvasNodeHoverToolbar({
     onDelete,
     onUngroup,
     groupVideoCount = 0,
+    groupImageCount = 0,
+    groupMemberCount = 0,
     onBatchGenerateGroup,
+    onBatchRenameGroup,
     extraTools = [],
 }: CanvasNodeHoverToolbarProps) {
     const [quickImageToolIds, setQuickImageToolIds] = useState<ImageQuickToolId[]>(defaultImageQuickToolIds);
@@ -158,15 +164,33 @@ export function CanvasNodeHoverToolbar({
         setImageToolSettingsOpen(true);
     }
 
+    const groupBatchGenerateTitle =
+        groupImageCount > 0 && groupVideoCount > 0
+            ? t("canvas.nodeToolbar.batchGenerateGroupMediaTitle")
+            : groupImageCount > 0
+              ? t("canvas.nodeToolbar.batchGenerateGroupImagesTitle")
+              : t("canvas.nodeToolbar.batchGenerateGroupTitle");
+
     const baseToolbarTools: ToolbarTool[] = [
-        ...(node.type === CanvasNodeType.Group && onBatchGenerateGroup && groupVideoCount > 0
+        ...(node.type === CanvasNodeType.Group && onBatchGenerateGroup && (groupVideoCount > 0 || groupImageCount > 0)
             ? [
                   {
                       id: "batchGenerateGroup",
-                      title: t("canvas.nodeToolbar.batchGenerateGroupTitle"),
+                      title: groupBatchGenerateTitle,
                       label: t("canvas.nodeToolbar.batchGenerateGroup"),
                       icon: <Sparkles className="size-4 text-amber-500" />,
                       onClick: () => onBatchGenerateGroup(node),
+                  },
+              ]
+            : []),
+        ...(node.type === CanvasNodeType.Group && onBatchRenameGroup && groupMemberCount > 0
+            ? [
+                  {
+                      id: "batchRenameGroup",
+                      title: t("canvas.nodeToolbar.batchRenameGroupTitle"),
+                      label: t("canvas.nodeToolbar.batchRenameGroup"),
+                      icon: <ListOrdered className="size-4 text-blue-500" />,
+                      onClick: () => onBatchRenameGroup(node),
                   },
               ]
             : []),

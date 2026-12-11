@@ -4,17 +4,19 @@ import {
     Check,
     ChevronDown,
     ChevronUp,
-    Code2,
+    Clock,
     Copy,
+    Film,
+    Image as ImageIcon,
     KeyRound,
+    Music,
     Pencil,
     Plus,
     RefreshCw,
+    Search,
     ShieldCheck,
-    Sparkles,
     Terminal,
     Trash2,
-    Video,
 } from "lucide-react";
 
 import {
@@ -42,12 +44,23 @@ const PINNED_ORDER = [
     "seedance-2.5-lite",
     "seedance-2.5-full",
     "seedance-2.5-stable",
-    "magi-2-fh",
+    "seedance-2.5-flash-fixed",
+    "seedance-2.5-flash-promo",
+    "seedance-2.5-per-sec",
+    "happywan",
+    "seedance-2.0-mini",
+    "seedance-2.0-fast",
+    "seedance-2.0-fast-plus",
 ];
 
 type Props = {
     baseUrl: string;
     token: string;
+};
+
+type ModelTierPrice = {
+    resolution: string;
+    price: number;
 };
 
 type VideoModelItem = {
@@ -61,10 +74,18 @@ type VideoModelItem = {
     maxImages: number;
     maxVideos: number;
     maxAudios: number;
-    priceText: string;
+    billingMode: "call" | "second";
+    /** 按次：最低档位单价；按秒：最低档位每秒单价 */
+    unitPrice: number | null;
+    tierPrices: ModelTierPrice[];
+    priceMain: string;
+    priceUnit: string;
+    priceSub: string;
+    series: "sd25" | "sd20" | "other";
     isDynamicPromo: boolean;
 };
 
+type FilterKey = "all" | "call" | "second" | "sd25" | "sd20" | "other";
 type ExpiryOption = "never" | "7d" | "30d" | "90d" | "365d";
 
 const EXPIRY_OPTIONS: Array<{ value: ExpiryOption; label: string; seconds?: number }> = [
@@ -83,17 +104,43 @@ function formatTimestamp(ts?: number): string {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function normalizeResLabel(res: string): string {
+    const lower = res.toLowerCase();
+    if (lower === "2k" || lower === "4k") return lower.toUpperCase();
+    return lower.endsWith("p") ? lower : `${lower}p`;
+}
+
+function classifySeries(id: string): "sd25" | "sd20" | "other" {
+    if (/seedance-?2\.5|sd-?2\.5/i.test(id)) return "sd25";
+    if (/seedance-?2\.0|sd-?2\.0/i.test(id)) return "sd20";
+    return "other";
+}
+
 function isCatalogVideoModel(modelId: string, variant?: CatalogVariant): boolean {
     if (variant?.capabilities?.modality?.output?.includes("video")) return true;
     const cap = videoModelCapability(modelId);
     if (cap) return cap.available !== false;
-    return /(?:seedance|sora|veo|kling|runway|luma|minimax|vidu|wanx|magi|sd-?2\.5|video)/i.test(modelId);
+    return /(?:seedance|sora|veo|kling|runway|luma|minimax|vidu|wanx|happywan|wan-?3|magi|sd-?2\.5|video)/i.test(modelId);
 }
 
-function StatusPill({ status }: { status?: number }) {
+function formatPriceDigits(price: number, isPerSec: boolean): string {
+    if (!isPerSec) return price.toFixed(2);
+    // 保留 2~3 位有效小数，去掉尾部冗余 0（如 0.300 -> 0.30，0.132 -> 0.132）
+    const s3 = price.toFixed(3);
+    return s3.endsWith("0") ? price.toFixed(2) : s3;
+}
+
+/** 将展示名末尾的括号补充说明拆成副标题，避免超长名称撑宽表格或生硬折行 */
+function splitDisplayName(raw: string): { title: string; note: string } {
+    const match = raw.trim().match(/^(.+?)\s*[（(]([^）)]+)[）)]\s*$/);
+    if (!match) return { title: raw.trim(), note: "" };
+    return { title: match[1].trim(), note: match[2].trim() };
+}
+
+function StatusDot({ status }: { status?: number }) {
     if (status === 2) {
         return (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-stone-200/80 px-2.5 py-0.5 text-[11px] font-medium text-stone-600 dark:bg-stone-800 dark:text-stone-400">
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-500 dark:bg-stone-800 dark:text-stone-400">
                 <span className="size-1.5 rounded-full bg-stone-400" />
                 已禁用
             </span>
@@ -101,7 +148,7 @@ function StatusPill({ status }: { status?: number }) {
     }
     if (status === 3) {
         return (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
                 <span className="size-1.5 rounded-full bg-amber-500" />
                 已过期
             </span>
@@ -109,14 +156,14 @@ function StatusPill({ status }: { status?: number }) {
     }
     if (status === 4) {
         return (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-red-500/12 px-2.5 py-0.5 text-[11px] font-medium text-red-700 dark:text-red-300">
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700 dark:bg-red-500/10 dark:text-red-300">
                 <span className="size-1.5 rounded-full bg-red-500" />
                 已用尽
             </span>
         );
     }
     return (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+        <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
             <span className="size-1.5 rounded-full bg-emerald-500" />
             启用中
         </span>
@@ -136,8 +183,11 @@ export function VideoApiPanel({ baseUrl, token }: Props) {
     const [videoModels, setVideoModels] = useState<VideoModelItem[]>([]);
     const [loadingModels, setLoadingModels] = useState(false);
     const [showPromoModels, setShowPromoModels] = useState(false);
+    const [modelSearch, setModelSearch] = useState("");
+    const [modelFilter, setModelFilter] = useState<FilterKey>("all");
 
     const [docLang, setDocLang] = useState<"curl" | "python">("curl");
+    const [docModelId, setDocModelId] = useState<string>("");
 
     // Create / Edit Modal state
     const [editorOpen, setEditorOpen] = useState(false);
@@ -186,38 +236,89 @@ export function VideoApiPanel({ baseUrl, token }: Props) {
                 const cap = videoModelCapability(id);
                 if (cap && cap.available === false) continue;
 
-                const resolutions = cap?.resolutions?.length ? cap.resolutions : ["720"];
+                const rawResolutions = cap?.resolutions?.length ? cap.resolutions : ["720"];
+                const resolutions = rawResolutions.map(normalizeResLabel);
                 const ratios = cap?.ratios?.length ? cap.ratios : ["9:16", "16:9"];
-                const defaultRes = videoModelDefaultResolution(id) || resolutions[0] || "720";
+                const defaultResRaw = videoModelDefaultResolution(id) || rawResolutions[0] || "720";
+                const defaultResLabel = normalizeResLabel(defaultResRaw);
                 const defaultSec = cap?.defaultSeconds || 15;
                 const secMin = cap?.seconds?.min ?? defaultSec;
                 const secMax = cap?.seconds?.max ?? defaultSec;
                 const secondsText = secMin === secMax ? `${secMin}s` : `${secMin}~${secMax}s`;
 
-                let priceText = "-";
                 const entry = pricing?.models.get(id);
-                const rawCost = estimateModelPrice(entry, { seconds: defaultSec, resolution: defaultRes });
                 const ratio = pricing?.ratio ?? 1;
-                if (rawCost !== null && rawCost > 0) {
-                    const finalYuan = rawCost * ratio;
-                    const isPerSec = entry?.billingExpr?.includes("seconds");
-                    priceText = isPerSec
-                        ? `约 ¥${finalYuan.toFixed(2)}（${defaultSec}s）`
-                        : `¥${finalYuan.toFixed(2)} / 次`;
+                const isPerSec = Boolean(entry?.billingExpr?.includes("seconds"));
+                const billingMode: "call" | "second" = isPerSec ? "second" : "call";
+
+                // 逐分辨率计算精确单价（按次：单次价；按秒：每秒价）
+                const tierPrices: ModelTierPrice[] = [];
+                for (let i = 0; i < rawResolutions.length; i += 1) {
+                    const rRaw = rawResolutions[i];
+                    const rLabel = resolutions[i];
+                    const rawCost = estimateModelPrice(entry, {
+                        seconds: isPerSec ? 1 : defaultSec,
+                        resolution: rRaw,
+                    });
+                    if (rawCost !== null && rawCost > 0) {
+                        tierPrices.push({ resolution: rLabel, price: rawCost * ratio });
+                    }
+                }
+
+                let unitPrice: number | null = null;
+                let priceMain = "-";
+                let priceUnit = "";
+                let priceSub = "";
+
+                if (tierPrices.length > 0) {
+                    const uniquePrices = Array.from(new Set(tierPrices.map((t) => t.price.toFixed(4))));
+                    const minTier = tierPrices.reduce((acc, cur) => (cur.price < acc.price ? cur : acc), tierPrices[0]);
+                    unitPrice = minTier.price;
+                    priceMain = `¥${formatPriceDigits(minTier.price, isPerSec)}`;
+                    const hasMultipleDistinctPrices = uniquePrices.length > 1;
+                    priceUnit = isPerSec
+                        ? hasMultipleDistinctPrices
+                            ? "/ 秒起"
+                            : "/ 秒"
+                        : hasMultipleDistinctPrices
+                          ? "/ 次起"
+                          : "/ 次";
+
+                    if (hasMultipleDistinctPrices) {
+                        priceSub = tierPrices
+                            .map((t) => `${t.resolution} ¥${formatPriceDigits(t.price, isPerSec)}`)
+                            .join(" · ");
+                    } else if (isPerSec) {
+                        const estSec = Math.min(Math.max(15, secMin), secMax);
+                        priceSub = `${estSec}s 约 ¥${(minTier.price * estSec).toFixed(2)}`;
+                    }
+                } else {
+                    const fallbackCost = estimateModelPrice(entry, { seconds: defaultSec, resolution: defaultResRaw });
+                    if (fallbackCost !== null && fallbackCost > 0) {
+                        unitPrice = fallbackCost * ratio;
+                        priceMain = `¥${unitPrice.toFixed(2)}`;
+                        priceUnit = "/ 次";
+                    }
                 }
 
                 items.push({
                     id,
                     displayName: variant?.display_name || cap?.label || id,
-                    resolutions: resolutions.map((r) => (r.endsWith("p") || r.endsWith("k") || r.endsWith("K") ? r : `${r}p`)),
+                    resolutions,
                     ratios,
                     secondsText,
                     defaultSeconds: defaultSec,
-                    defaultResolution: defaultRes.endsWith("p") ? defaultRes : `${defaultRes}p`,
+                    defaultResolution: defaultResLabel.toLowerCase(),
                     maxImages: cap?.maxImages ?? 0,
                     maxVideos: cap?.maxVideos ?? 0,
                     maxAudios: cap?.maxAudios ?? 0,
-                    priceText,
+                    billingMode,
+                    unitPrice,
+                    tierPrices,
+                    priceMain,
+                    priceUnit,
+                    priceSub,
+                    series: classifySeries(id),
                     isDynamicPromo: RAW_SUPPLIER_MODEL_RE.test(id),
                 });
             }
@@ -250,6 +351,36 @@ export function VideoApiPanel({ baseUrl, token }: Props) {
     const defaultSelectModelIds = useMemo(
         () => (primaryVideoModels.length > 0 ? primaryVideoModels : videoModels).map((m) => m.id),
         [primaryVideoModels, videoModels],
+    );
+
+    const baseVisibleModels = useMemo(
+        () => (showPromoModels ? videoModels : primaryVideoModels.length > 0 ? primaryVideoModels : videoModels),
+        [showPromoModels, videoModels, primaryVideoModels],
+    );
+
+    const filteredModels = useMemo(() => {
+        const kw = modelSearch.trim().toLowerCase();
+        return baseVisibleModels.filter((m) => {
+            if (modelFilter === "call" && m.billingMode !== "call") return false;
+            if (modelFilter === "second" && m.billingMode !== "second") return false;
+            if (modelFilter === "sd25" && m.series !== "sd25") return false;
+            if (modelFilter === "sd20" && m.series !== "sd20") return false;
+            if (modelFilter === "other" && m.series !== "other") return false;
+            if (!kw) return true;
+            return m.id.toLowerCase().includes(kw) || m.displayName.toLowerCase().includes(kw);
+        });
+    }, [baseVisibleModels, modelFilter, modelSearch]);
+
+    const filterCounts = useMemo(
+        () => ({
+            all: baseVisibleModels.length,
+            call: baseVisibleModels.filter((m) => m.billingMode === "call").length,
+            second: baseVisibleModels.filter((m) => m.billingMode === "second").length,
+            sd25: baseVisibleModels.filter((m) => m.series === "sd25").length,
+            sd20: baseVisibleModels.filter((m) => m.series === "sd20").length,
+            other: baseVisibleModels.filter((m) => m.series === "other").length,
+        }),
+        [baseVisibleModels],
     );
 
     const openCreateModal = () => {
@@ -376,11 +507,19 @@ export function VideoApiPanel({ baseUrl, token }: Props) {
         }
     };
 
-    const sampleModel = primaryVideoModels[0]?.id || videoModels[0]?.id || "seedance-2.5-flash";
-    const sampleSeconds = primaryVideoModels[0]?.defaultSeconds || 15;
-    const sampleResolution = primaryVideoModels[0]?.defaultResolution || "720p";
+    const activeSampleModel = useMemo(() => {
+        if (docModelId) {
+            const found = videoModels.find((m) => m.id === docModelId);
+            if (found) return found;
+        }
+        return primaryVideoModels[0] ?? videoModels[0] ?? null;
+    }, [docModelId, primaryVideoModels, videoModels]);
 
-    const curlSnippet = `# 1. 提交视频生成任务（支持纯文本或附加参考图 input_reference）
+    const sampleModel = activeSampleModel?.id || "seedance-2.5-flash";
+    const sampleSeconds = activeSampleModel?.defaultSeconds || 15;
+    const sampleResolution = activeSampleModel?.defaultResolution || "720p";
+
+    const curlSnippet = `# 1. 提交视频生成任务（纯文生视频可移除 input_reference）
 curl -X POST "${PUBLIC_VIDEO_API_BASE}/v1/videos" \\
   -H "Authorization: Bearer sk-你的API密钥" \\
   -F "model=${sampleModel}" \\
@@ -457,50 +596,98 @@ while True:
     const enabledCount = tokens.filter((t) => t.status !== 2 && t.status !== 3 && t.status !== 4).length;
 
     return (
-        <div className="space-y-6">
-            {/* Hero 接入概览 */}
-            <div className="relative overflow-hidden rounded-2xl border border-stone-200/90 bg-gradient-to-br from-white via-stone-50/70 to-amber-50/40 p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-stone-800 dark:from-stone-900 dark:via-stone-900 dark:to-amber-950/20">
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                            <span className="inline-flex size-8 items-center justify-center rounded-xl bg-stone-900 text-amber-400 shadow-sm dark:bg-amber-500/15 dark:text-amber-400">
-                                <Sparkles className="size-4" />
+        <div className="space-y-6 pb-8">
+            {/* Dark Studio Hero Banner */}
+            <section className="relative overflow-hidden rounded-2xl border border-stone-800/90 bg-[#121215] p-6 text-white shadow-[0_8px_30px_rgba(0,0,0,0.08)] sm:p-7">
+                {/* 极克制的右上暖金微光 */}
+                <div
+                    aria-hidden
+                    className="pointer-events-none absolute -top-24 -right-24 size-80 rounded-full opacity-25 blur-3xl"
+                    style={{
+                        background: "radial-gradient(circle, rgba(245,158,11,0.55) 0%, rgba(245,158,11,0) 70%)",
+                    }}
+                />
+                <div
+                    aria-hidden
+                    className="pointer-events-none absolute inset-0 opacity-[0.04]"
+                    style={{
+                        backgroundImage: "radial-gradient(#ffffff 1px, transparent 1px)",
+                        backgroundSize: "20px 20px",
+                    }}
+                />
+
+                <div className="relative flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                                <span className="size-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+                                Video Open API
                             </span>
-                            <h2 className="m-0 text-base font-semibold tracking-tight text-stone-900 dark:text-stone-100">
-                                视频生成开放 API
-                            </h2>
-                            <span className="inline-flex items-center rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                                仅开放视频能力
+                            <span className="inline-flex items-center gap-1 text-[11px] text-stone-400">
+                                <ShieldCheck className="size-3.5 text-stone-400" />
+                                Bearer Token 鉴权 · 仅开放视频生成
                             </span>
                         </div>
-                        <p className="m-0 max-w-2xl text-xs leading-5 text-stone-500 dark:text-stone-400">
-                            使用下方 API 密钥即可在外部脚本或工作流中异步提交视频任务，与当前钱包共用余额，生成失败自动原路退费，单次参考素材上传上限 50MB。
+
+                        <h2 className="m-0 text-xl font-semibold tracking-tight text-white">
+                            视频生成开放接口
+                        </h2>
+                        <p className="m-0 max-w-2xl text-[13px] leading-6 text-stone-400">
+                            与当前钱包共用余额，生成失败自动原路退费；支持在外部脚本、批处理流水线或自动化工具中通过统一模型 ID 异步提交任务。
                         </p>
                     </div>
-                    <div className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white/80 px-3 py-1 text-xs text-stone-600 dark:border-stone-700 dark:bg-stone-800/80 dark:text-stone-300">
-                        <ShieldCheck className="size-3.5 text-emerald-500" />
-                        <span>Bearer Token 鉴权</span>
+
+                    {/* 右侧核心指标胶囊 */}
+                    <div className="grid shrink-0 grid-cols-3 gap-2.5 sm:w-auto">
+                        {[
+                            { label: "可用模型", value: `${videoModels.length}`, unit: "款" },
+                            { label: "启用密钥", value: `${enabledCount}`, unit: "个" },
+                            { label: "单次上传", value: "50", unit: "MB" },
+                        ].map((stat) => (
+                            <div
+                                key={stat.label}
+                                className="rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 backdrop-blur-xs"
+                            >
+                                <div className="text-[11px] text-stone-400">{stat.label}</div>
+                                <div className="mt-1 flex items-baseline gap-1 font-mono text-lg font-semibold tabular-nums text-white">
+                                    {stat.value}
+                                    <span className="font-sans text-[11px] font-normal text-stone-400">{stat.unit}</span>
+                                </div>
+                            </div>
+                        ))}
                     </div>
                 </div>
 
                 {/* Endpoint 复制条 */}
-                <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="relative mt-6 grid grid-cols-1 gap-3 md:grid-cols-2">
                     <button
                         type="button"
                         onClick={() => {
                             copyText(PUBLIC_VIDEO_API_BASE, "已复制 Base URL");
                             flashCopied("base-url");
                         }}
-                        className="group flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-stone-200/90 bg-white/90 px-3.5 py-2.5 text-left transition hover:border-stone-300 hover:shadow-xs dark:border-stone-700/80 dark:bg-stone-950/60 dark:hover:border-stone-600"
+                        className="group flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left transition hover:border-white/20 hover:bg-white/[0.07]"
                     >
                         <div className="min-w-0">
-                            <div className="text-[11px] font-medium text-stone-400">Base URL</div>
-                            <div className="mt-0.5 truncate font-mono text-[13px] font-medium text-stone-800 dark:text-stone-100">
+                            <div className="text-[11px] font-medium uppercase tracking-wider text-stone-400">
+                                Base URL
+                            </div>
+                            <div className="mt-1 truncate font-mono text-[13px] font-medium text-stone-100">
                                 {PUBLIC_VIDEO_API_BASE}
                             </div>
                         </div>
-                        <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-stone-100 text-stone-500 transition group-hover:bg-stone-200 group-hover:text-stone-900 dark:bg-stone-800 dark:text-stone-400 dark:group-hover:bg-stone-700 dark:group-hover:text-stone-100">
-                            {copiedTag === "base-url" ? <Check className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-medium text-stone-300 transition group-hover:border-white/20 group-hover:text-white">
+                            {copiedTag === "base-url" ? (
+                                <>
+                                    <Check className="size-3.5 text-emerald-400" />
+                                    已复制
+                                </>
+                            ) : (
+                                <>
+                                    <Copy className="size-3.5" />
+                                    复制
+                                </>
+                            )}
                         </span>
                     </button>
 
@@ -510,75 +697,82 @@ while True:
                             copyText(`${PUBLIC_VIDEO_API_BASE}/v1/videos`, "已复制视频接口地址");
                             flashCopied("video-endpoint");
                         }}
-                        className="group flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-stone-200/90 bg-white/90 px-3.5 py-2.5 text-left transition hover:border-stone-300 hover:shadow-xs dark:border-stone-700/80 dark:bg-stone-950/60 dark:hover:border-stone-600"
+                        className="group flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left transition hover:border-white/20 hover:bg-white/[0.07]"
                     >
                         <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 text-[11px] font-medium text-stone-400">
-                                <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                            <div className="flex items-center gap-2 text-[11px] font-medium text-stone-400">
+                                <span className="rounded bg-amber-400/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
                                     POST
                                 </span>
-                                <span>视频任务提交接口</span>
+                                <span>视频任务提交端点</span>
                             </div>
-                            <div className="mt-0.5 truncate font-mono text-[13px] font-medium text-stone-800 dark:text-stone-100">
+                            <div className="mt-1 truncate font-mono text-[13px] font-medium text-stone-100">
                                 {PUBLIC_VIDEO_API_BASE}/v1/videos
                             </div>
                         </div>
-                        <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-stone-100 text-stone-500 transition group-hover:bg-stone-200 group-hover:text-stone-900 dark:bg-stone-800 dark:text-stone-400 dark:group-hover:bg-stone-700 dark:group-hover:text-stone-100">
-                            {copiedTag === "video-endpoint" ? <Check className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-medium text-stone-300 transition group-hover:border-white/20 group-hover:text-white">
+                            {copiedTag === "video-endpoint" ? (
+                                <>
+                                    <Check className="size-3.5 text-emerald-400" />
+                                    已复制
+                                </>
+                            ) : (
+                                <>
+                                    <Copy className="size-3.5" />
+                                    复制
+                                </>
+                            )}
                         </span>
                     </button>
                 </div>
-            </div>
+            </section>
 
             {/* 我的 API 密钥 */}
-            <div className="overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-stone-800 dark:bg-stone-900">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-5 py-4 dark:border-stone-800">
-                    <div className="flex items-center gap-2.5">
-                        <div className="flex size-8 items-center justify-center rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
-                            <KeyRound className="size-4" />
+            <section className="overflow-hidden rounded-2xl border border-stone-200/85 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.02)] dark:border-stone-800 dark:bg-stone-900">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-6 py-4 dark:border-stone-800">
+                    <div>
+                        <div className="flex items-center gap-2.5">
+                            <h3 className="m-0 text-[15px] font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+                                API 密钥
+                            </h3>
+                            <span className="rounded-md bg-stone-100 px-2 py-0.5 font-mono text-[11px] font-medium text-stone-600 dark:bg-stone-800 dark:text-stone-400">
+                                {enabledCount} / {tokens.length}
+                            </span>
                         </div>
-                        <div>
-                            <div className="flex items-center gap-2">
-                                <span className="text-sm font-semibold text-stone-900 dark:text-stone-100">API 密钥</span>
-                                <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-500 dark:bg-stone-800 dark:text-stone-400">
-                                    {enabledCount} 个启用 · 共 {tokens.length} 个
-                                </span>
-                            </div>
-                            <div className="text-[11px] text-stone-400 dark:text-stone-500">
-                                建议为不同外部项目创建独立密钥，方便按项目设置额度上限或随时停用
-                            </div>
-                        </div>
+                        <p className="mt-0.5 mb-0 text-xs text-stone-500 dark:text-stone-400">
+                            建议按项目创建独立密钥并配置额度上限，可随时启停或撤销
+                        </p>
                     </div>
 
                     <div className="flex items-center gap-2">
-                        <Tooltip title="刷新列表">
-                            <Button
-                                size="middle"
-                                type="text"
-                                className="!flex !size-8 !items-center !justify-center !rounded-lg"
-                                icon={<RefreshCw className={`size-3.5 ${loadingTokens ? "animate-spin" : ""}`} />}
+                        <Tooltip title="刷新密钥列表">
+                            <button
+                                type="button"
                                 onClick={() => void loadTokens()}
-                            />
+                                className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-stone-200 bg-white text-stone-500 transition hover:border-stone-300 hover:text-stone-900 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-400 dark:hover:text-stone-100"
+                            >
+                                <RefreshCw className={`size-3.5 ${loadingTokens ? "animate-spin" : ""}`} />
+                            </button>
                         </Tooltip>
-                        <Button
-                            type="primary"
-                            className="!rounded-lg !font-medium"
-                            icon={<Plus className="size-4" />}
+                        <button
+                            type="button"
                             onClick={openCreateModal}
+                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 text-xs font-medium text-white shadow-xs transition hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-900 dark:hover:bg-white"
                         >
+                            <Plus className="size-3.5" />
                             新建密钥
-                        </Button>
+                        </button>
                     </div>
                 </div>
 
                 {tokens.length === 0 ? (
                     <div className="flex flex-col items-center justify-center gap-3 px-6 py-12 text-center">
-                        <div className="grid size-11 place-items-center rounded-2xl bg-stone-100 text-stone-400 dark:bg-stone-800">
-                            <KeyRound className="size-5" />
+                        <div className="grid size-10 place-items-center rounded-xl border border-stone-200 bg-stone-50 text-stone-400 dark:border-stone-700 dark:bg-stone-800">
+                            <KeyRound className="size-4" />
                         </div>
                         <div className="space-y-1">
                             <div className="text-sm font-medium text-stone-800 dark:text-stone-200">
-                                {loadingTokens ? "正在加载密钥…" : "还没有 API 密钥"}
+                                {loadingTokens ? "正在加载密钥…" : "暂无 API 密钥"}
                             </div>
                             <div className="text-xs text-stone-400">创建一个独立密钥即可开始通过 API 调用视频模型</div>
                         </div>
@@ -603,212 +797,342 @@ while True:
                             return (
                                 <div
                                     key={item.id}
-                                    className="flex flex-col gap-3 px-5 py-4 transition hover:bg-stone-50/70 sm:flex-row sm:items-center sm:justify-between dark:hover:bg-stone-800/30"
+                                    className="flex flex-col gap-3.5 px-6 py-4 transition hover:bg-stone-50/60 sm:flex-row sm:items-center sm:justify-between dark:hover:bg-stone-800/25"
                                 >
                                     <div className="min-w-0 flex-1 space-y-2">
                                         <div className="flex flex-wrap items-center gap-2">
                                             <span className="truncate text-sm font-semibold text-stone-900 dark:text-stone-100">
                                                 {item.name || `密钥 #${item.id}`}
                                             </span>
-                                            <StatusPill status={item.status} />
+                                            <StatusDot status={item.status} />
                                             {isDefaultCanvasKey ? (
                                                 <Tooltip title="网页画布默认使用的令牌，建议保留勿删，对外分发请新建独立密钥">
-                                                    <span className="rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                                                    <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300">
                                                         网页内置
                                                     </span>
                                                 </Tooltip>
                                             ) : null}
-                                            <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] text-stone-500 dark:bg-stone-800 dark:text-stone-400">
+                                            <span className="rounded-md border border-stone-200/80 bg-stone-50 px-2 py-0.5 text-[11px] text-stone-500 dark:border-stone-700 dark:bg-stone-800/80 dark:text-stone-400">
                                                 {item.model_limits_enabled ? `限定 ${modelCount} 个模型` : "全部视频模型"}
                                             </span>
                                         </div>
 
-                                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-stone-500 dark:text-stone-400">
-                                            <code className="rounded-md border border-stone-200/80 bg-stone-100/80 px-2 py-0.5 font-mono text-[11.5px] text-stone-700 dark:border-stone-700 dark:bg-stone-800/90 dark:text-stone-200">
+                                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-stone-500 dark:text-stone-400">
+                                            <code className="inline-flex items-center gap-1.5 rounded-md border border-stone-200/80 bg-stone-50 px-2 py-0.5 font-mono text-[11.5px] text-stone-700 dark:border-stone-700 dark:bg-stone-800/90 dark:text-stone-200">
+                                                <KeyRound className="size-3 text-stone-400" />
                                                 {masked}
                                             </code>
+                                            <span className="text-stone-300 dark:text-stone-700">|</span>
                                             <span>
-                                                额度：
-                                                <strong className="font-mono font-medium text-stone-700 dark:text-stone-200">
+                                                额度{" "}
+                                                <strong className="font-mono font-medium tabular-nums text-stone-800 dark:text-stone-200">
                                                     {item.unlimited_quota ? "不限" : formatQuotaYuan(item.remain_quota ?? 0)}
                                                 </strong>
                                             </span>
+                                            <span className="text-stone-300 dark:text-stone-700">·</span>
                                             <span>
-                                                已用：
-                                                <strong className="font-mono font-medium text-stone-700 dark:text-stone-200">
+                                                已用{" "}
+                                                <strong className="font-mono font-medium tabular-nums text-stone-800 dark:text-stone-200">
                                                     {formatQuotaYuan(item.used_quota ?? 0)}
                                                 </strong>
                                             </span>
-                                            <span>有效期：{formatTimestamp(item.expired_time)}</span>
+                                            <span className="text-stone-300 dark:text-stone-700">·</span>
+                                            <span>有效期 {formatTimestamp(item.expired_time)}</span>
                                         </div>
                                     </div>
 
-                                    <div className="flex shrink-0 items-center gap-2">
-                                        <Button
-                                            size="small"
-                                            loading={copyingId === item.id}
-                                            className="!inline-flex !h-8 !items-center !gap-1.5 !rounded-lg !px-3 !text-xs !font-medium"
-                                            icon={
-                                                isCopied ? (
-                                                    <Check className="size-3.5 text-emerald-500" />
-                                                ) : (
-                                                    <Copy className="size-3.5" />
-                                                )
-                                            }
+                                    <div className="flex shrink-0 items-center gap-2.5">
+                                        <button
+                                            type="button"
+                                            disabled={copyingId === item.id}
                                             onClick={() => void handleCopyKey(item)}
+                                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 text-xs font-medium text-stone-700 shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition hover:border-stone-300 hover:bg-stone-50 hover:text-stone-900 disabled:opacity-50 dark:border-stone-700 dark:bg-stone-800/80 dark:text-stone-200 dark:hover:border-stone-600"
                                         >
+                                            {isCopied ? (
+                                                <Check className="size-3.5 text-emerald-500" />
+                                            ) : (
+                                                <Copy className="size-3.5 text-stone-400" />
+                                            )}
                                             {isCopied ? "已复制" : "复制 Key"}
-                                        </Button>
+                                        </button>
 
-                                        <div className="flex items-center gap-1 rounded-lg border border-stone-200/80 bg-stone-50/80 px-1.5 py-0.5 dark:border-stone-700/80 dark:bg-stone-800/60">
-                                            <Tooltip title={item.status === 2 ? "启用密钥" : "禁用密钥"}>
-                                                <Switch
-                                                    size="small"
-                                                    checked={item.status !== 2}
-                                                    loading={togglingId === item.id}
-                                                    disabled={item.status === 3 || item.status === 4}
-                                                    onChange={(checked) => void handleToggleStatus(item, checked)}
-                                                />
-                                            </Tooltip>
-                                            <Tooltip title="编辑配置">
-                                                <Button
-                                                    size="small"
-                                                    type="text"
-                                                    className="!size-7 !min-w-7 !p-0"
-                                                    icon={<Pencil className="size-3.5" />}
-                                                    onClick={() => openEditModal(item)}
-                                                />
-                                            </Tooltip>
-                                            <Popconfirm
-                                                title={isDefaultCanvasKey ? "确定删除网页内置默认密钥？" : "确定删除该 API 密钥？"}
-                                                description={
-                                                    isDefaultCanvasKey
-                                                        ? "删除后使用该 Key 的调用会失效（网页端会自动重新生成新默认 Key）。"
-                                                        : "删除后所有使用该密钥的外部调用将立即失效，无法恢复。"
-                                                }
-                                                okText="删除"
-                                                cancelText="取消"
-                                                okButtonProps={{ danger: true }}
-                                                onConfirm={() => void handleDeleteToken(item)}
+                                        <div className="h-4 w-px bg-stone-200 dark:bg-stone-700" />
+
+                                        <Tooltip title={item.status === 2 ? "启用密钥" : "禁用密钥"}>
+                                            <Switch
+                                                size="small"
+                                                checked={item.status !== 2}
+                                                loading={togglingId === item.id}
+                                                disabled={item.status === 3 || item.status === 4}
+                                                onChange={(checked) => void handleToggleStatus(item, checked)}
+                                            />
+                                        </Tooltip>
+
+                                        <Tooltip title="编辑配置">
+                                            <button
+                                                type="button"
+                                                onClick={() => openEditModal(item)}
+                                                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-stone-400 transition hover:bg-stone-100 hover:text-stone-700 dark:hover:bg-stone-800 dark:hover:text-stone-200"
                                             >
-                                                <Tooltip title="删除密钥">
-                                                    <Button
-                                                        size="small"
-                                                        type="text"
-                                                        danger
-                                                        className="!size-7 !min-w-7 !p-0"
-                                                        icon={<Trash2 className="size-3.5" />}
-                                                    />
-                                                </Tooltip>
-                                            </Popconfirm>
-                                        </div>
+                                                <Pencil className="size-3.5" />
+                                            </button>
+                                        </Tooltip>
+
+                                        <Popconfirm
+                                            title={isDefaultCanvasKey ? "确定删除网页内置默认密钥？" : "确定删除该 API 密钥？"}
+                                            description={
+                                                isDefaultCanvasKey
+                                                    ? "删除后使用该 Key 的调用会失效（网页端会自动重新生成新默认 Key）。"
+                                                    : "删除后所有使用该密钥的外部调用将立即失效，无法恢复。"
+                                            }
+                                            okText="删除"
+                                            cancelText="取消"
+                                            okButtonProps={{ danger: true }}
+                                            onConfirm={() => void handleDeleteToken(item)}
+                                        >
+                                            <Tooltip title="删除密钥">
+                                                <button
+                                                    type="button"
+                                                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-stone-400 transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/10 dark:hover:text-red-400"
+                                                >
+                                                    <Trash2 className="size-3.5" />
+                                                </button>
+                                            </Tooltip>
+                                        </Popconfirm>
                                     </div>
                                 </div>
                             );
                         })}
                     </div>
                 )}
-            </div>
+            </section>
 
-            {/* 可用视频模型与价格表 */}
-            <div className="overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-stone-800 dark:bg-stone-900">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 px-5 py-4 dark:border-stone-800">
-                    <div className="flex items-center gap-2.5">
-                        <div className="flex size-8 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-                            <Video className="size-4" />
-                        </div>
+            {/* 可用视频模型与实时定价 */}
+            <section className="overflow-hidden rounded-2xl border border-stone-200/85 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.02)] dark:border-stone-800 dark:bg-stone-900">
+                <div className="space-y-3.5 border-b border-stone-100 px-6 py-4 dark:border-stone-800">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>
-                            <div className="text-sm font-semibold text-stone-900 dark:text-stone-100">可用视频模型与定价</div>
-                            <div className="text-[11px] text-stone-400 dark:text-stone-500">
-                                统一自有模型 ID，点击即可复制填入请求体 <code className="font-mono">model</code> 字段
+                            <div className="flex items-center gap-2.5">
+                                <h3 className="m-0 text-[15px] font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+                                    可用视频模型与定价
+                                </h3>
+                                <span className="rounded-md bg-stone-100 px-2 py-0.5 font-mono text-[11px] font-medium text-stone-600 dark:bg-stone-800 dark:text-stone-400">
+                                    {filteredModels.length} 款
+                                </span>
                             </div>
+                            <p className="mt-0.5 mb-0 text-xs text-stone-500 dark:text-stone-400">
+                                点击 Model ID 即可复制填入请求体 <code className="font-mono text-stone-700 dark:text-stone-300">model</code> 字段，价格随分组倍率实时同步
+                            </p>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                            <div className="relative">
+                                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-stone-400" />
+                                <input
+                                    type="text"
+                                    value={modelSearch}
+                                    onChange={(e) => setModelSearch(e.target.value)}
+                                    placeholder="搜索模型名或 ID…"
+                                    className="h-8 w-44 rounded-lg border border-stone-200 bg-stone-50/70 pr-3 pl-8 text-xs text-stone-800 outline-none transition placeholder:text-stone-400 focus:w-56 focus:border-stone-400 focus:bg-white dark:border-stone-700 dark:bg-stone-800/70 dark:text-stone-100 dark:focus:border-stone-500 dark:focus:bg-stone-900"
+                                />
+                            </div>
+                            <Tooltip title="刷新模型与实时定价">
+                                <button
+                                    type="button"
+                                    onClick={() => void loadVideoModels()}
+                                    className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-stone-200 bg-white text-stone-500 transition hover:border-stone-300 hover:text-stone-900 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-400 dark:hover:text-stone-100"
+                                >
+                                    <RefreshCw className={`size-3.5 ${loadingModels ? "animate-spin" : ""}`} />
+                                </button>
+                            </Tooltip>
                         </div>
                     </div>
-                    <Button
-                        size="small"
-                        type="text"
-                        icon={<RefreshCw className={`size-3.5 ${loadingModels ? "animate-spin" : ""}`} />}
-                        onClick={() => void loadVideoModels()}
-                    >
-                        刷新
-                    </Button>
+
+                    {/* 精简筛选胶囊 */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                            [
+                                { key: "all", label: "全部" },
+                                { key: "call", label: "按次计费" },
+                                { key: "second", label: "按秒计费" },
+                                { key: "sd25", label: "Seedance 2.5" },
+                                { key: "sd20", label: "Seedance 2.0" },
+                                { key: "other", label: "其他模型" },
+                            ] as const
+                        )
+                            .filter((tab) => tab.key === "all" || filterCounts[tab.key] > 0)
+                            .map((tab) => {
+                                const active = modelFilter === tab.key;
+                                return (
+                                    <button
+                                        key={tab.key}
+                                        type="button"
+                                        onClick={() => setModelFilter(tab.key)}
+                                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                                            active
+                                                ? "bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900"
+                                                : "bg-stone-100/80 text-stone-600 hover:bg-stone-200/70 hover:text-stone-900 dark:bg-stone-800/80 dark:text-stone-400 dark:hover:text-stone-200"
+                                        }`}
+                                    >
+                                        <span>{tab.label}</span>
+                                        <span
+                                            className={`font-mono text-[10.5px] ${
+                                                active ? "text-stone-300 dark:text-stone-600" : "text-stone-400 dark:text-stone-500"
+                                            }`}
+                                        >
+                                            {filterCounts[tab.key]}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                    </div>
                 </div>
 
                 {videoModels.length === 0 ? (
-                    <div className="py-10 text-center text-xs text-stone-400">
+                    <div className="py-12 text-center text-xs text-stone-400">
                         {loadingModels ? "正在加载可用视频模型…" : "暂无可用视频模型"}
+                    </div>
+                ) : filteredModels.length === 0 ? (
+                    <div className="py-12 text-center text-xs text-stone-400">
+                        没有匹配当前筛选条件的视频模型
                     </div>
                 ) : (
                     <>
                         <div className="overflow-x-auto">
                             <table className="w-full border-collapse text-left">
                                 <thead>
-                                    <tr className="border-b border-stone-100 bg-stone-50/70 text-[11px] font-medium uppercase tracking-wide text-stone-400 dark:border-stone-800 dark:bg-stone-800/40 dark:text-stone-500">
-                                        <th className="px-5 py-2.5">模型名称</th>
-                                        <th className="px-4 py-2.5">调用 Model ID</th>
-                                        <th className="px-4 py-2.5">支持规格</th>
-                                        <th className="px-5 py-2.5 text-right">参考单价</th>
+                                    <tr className="border-b border-stone-100 bg-stone-50/70 text-[11px] font-medium tracking-wide text-stone-400 dark:border-stone-800 dark:bg-stone-800/40 dark:text-stone-500">
+                                        <th className="py-2.5 pr-4 pl-6">模型名称</th>
+                                        <th className="px-3 py-2.5">调用 Model ID</th>
+                                        <th className="px-3 py-2.5">分辨率 & 时长</th>
+                                        <th className="px-3 py-2.5">参考素材上限</th>
+                                        <th className="py-2.5 pr-6 pl-3 text-right">参考单价</th>
                                     </tr>
                                 </thead>
-                                <tbody className="divide-y divide-stone-100 text-xs dark:divide-stone-800/80">
-                                    {(showPromoModels ? videoModels : primaryVideoModels.length > 0 ? primaryVideoModels : videoModels).map(
-                                        (m) => {
-                                            const modelCopied = copiedTag === `model-${m.id}`;
-                                            return (
-                                                <tr
-                                                    key={m.id}
-                                                    className="transition hover:bg-stone-50/70 dark:hover:bg-stone-800/30"
-                                                >
-                                                    <td className="whitespace-nowrap px-5 py-3.5">
-                                                        <div className="font-medium text-stone-900 dark:text-stone-100">
-                                                            {m.displayName}
-                                                        </div>
-                                                    </td>
-                                                    <td className="whitespace-nowrap px-4 py-3.5">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                copyText(m.id, `已复制模型 ID：${m.id}`);
-                                                                flashCopied(`model-${m.id}`);
-                                                            }}
-                                                            className="group inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 font-mono text-[12px] font-medium text-stone-800 transition hover:border-amber-500/60 hover:bg-amber-50/60 hover:text-amber-700 dark:border-stone-700 dark:bg-stone-800/80 dark:text-stone-200 dark:hover:border-amber-400/60 dark:hover:bg-amber-500/10 dark:hover:text-amber-300"
-                                                            title="点击复制 Model ID"
+                                <tbody className="divide-y divide-stone-100 text-[13px] dark:divide-stone-800/80">
+                                    {filteredModels.map((m) => {
+                                        const modelCopied = copiedTag === `model-${m.id}`;
+                                        const { title: modelTitle, note: modelNote } = splitDisplayName(m.displayName);
+                                        return (
+                                            <tr
+                                                key={m.id}
+                                                className="group/row transition hover:bg-stone-50/70 dark:hover:bg-stone-800/25"
+                                            >
+                                                {/* 模型名称 */}
+                                                <td className="py-3.5 pr-4 pl-6">
+                                                    <div className="flex items-center gap-2 whitespace-nowrap">
+                                                        <span className="font-medium text-stone-900 dark:text-stone-100">
+                                                            {modelTitle}
+                                                        </span>
+                                                        <span
+                                                            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                                                m.billingMode === "second"
+                                                                    ? "bg-amber-50 text-amber-700 dark:bg-amber-500/12 dark:text-amber-300"
+                                                                    : "bg-stone-100 text-stone-500 dark:bg-stone-800 dark:text-stone-400"
+                                                            }`}
                                                         >
-                                                            <span>{m.id}</span>
-                                                            {modelCopied ? (
-                                                                <Check className="size-3 text-emerald-500" />
-                                                            ) : (
-                                                                <Copy className="size-3 opacity-45 transition group-hover:opacity-100" />
-                                                            )}
-                                                        </button>
-                                                    </td>
-                                                    <td className="px-4 py-3.5 text-[11.5px] text-stone-500 dark:text-stone-400">
-                                                        <div className="flex flex-wrap items-center gap-1.5">
-                                                            <span className="rounded bg-stone-100 px-1.5 py-0.5 text-stone-600 dark:bg-stone-800 dark:text-stone-300">
-                                                                {m.resolutions.join(" / ")}
-                                                            </span>
-                                                            <span className="rounded bg-stone-100 px-1.5 py-0.5 text-stone-600 dark:bg-stone-800 dark:text-stone-300">
-                                                                {m.secondsText}
-                                                            </span>
-                                                            <span className="text-stone-400">
-                                                                最多 {m.maxImages} 图
-                                                                {m.maxVideos > 0 ? ` · ${m.maxVideos} 视频` : ""}
-                                                                {m.maxAudios > 0 ? ` · ${m.maxAudios} 音频` : ""}
-                                                            </span>
+                                                            {m.billingMode === "second" ? "按秒" : "按次"}
+                                                        </span>
+                                                    </div>
+                                                    {modelNote ? (
+                                                        <div className="mt-0.5 text-[11px] text-stone-400 dark:text-stone-500">
+                                                            {modelNote}
                                                         </div>
-                                                    </td>
-                                                    <td className="whitespace-nowrap px-5 py-3.5 text-right font-mono text-[13px] font-semibold text-stone-900 dark:text-amber-300">
-                                                        {m.priceText}
-                                                    </td>
-                                                </tr>
-                                            );
-                                        },
-                                    )}
+                                                    ) : null}
+                                                </td>
+
+                                                {/* Model ID 复制按钮 */}
+                                                <td className="whitespace-nowrap px-3 py-3.5">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            copyText(m.id, `已复制模型 ID：${m.id}`);
+                                                            flashCopied(`model-${m.id}`);
+                                                            setDocModelId(m.id);
+                                                        }}
+                                                        className={`group/id inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[12px] font-medium transition ${
+                                                            modelCopied
+                                                                ? "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300"
+                                                                : "border-stone-200/90 bg-stone-50/80 text-stone-800 hover:border-stone-400 hover:bg-white dark:border-stone-700 dark:bg-stone-800/80 dark:text-stone-200 dark:hover:border-stone-500"
+                                                        }`}
+                                                        title="点击复制 Model ID 并同步到下方接入示例"
+                                                    >
+                                                        <span>{m.id}</span>
+                                                        {modelCopied ? (
+                                                            <Check className="size-3 text-emerald-500" />
+                                                        ) : (
+                                                            <Copy className="size-3 text-stone-400 transition group-hover/id:text-stone-700 dark:group-hover/id:text-stone-200" />
+                                                        )}
+                                                    </button>
+                                                </td>
+
+                                                {/* 分辨率 & 时长 */}
+                                                <td className="whitespace-nowrap px-3 py-3.5">
+                                                    <div className="flex items-center gap-1.5">
+                                                        {m.resolutions.map((res) => (
+                                                            <span
+                                                                key={res}
+                                                                className="rounded-md border border-stone-200/80 bg-white px-1.5 py-0.5 font-mono text-[11px] font-medium text-stone-700 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-300"
+                                                            >
+                                                                {res}
+                                                            </span>
+                                                        ))}
+                                                        <span className="inline-flex items-center gap-1 rounded-md bg-stone-100/90 px-1.5 py-0.5 font-mono text-[11px] text-stone-500 dark:bg-stone-800/90 dark:text-stone-400">
+                                                            <Clock className="size-3 opacity-70" />
+                                                            {m.secondsText}
+                                                        </span>
+                                                    </div>
+                                                </td>
+
+                                                {/* 参考素材上限 */}
+                                                <td className="whitespace-nowrap px-3 py-3.5 text-xs text-stone-500 dark:text-stone-400">
+                                                    <div className="flex items-center gap-2.5 tabular-nums">
+                                                        <span className="inline-flex items-center gap-1" title="参考图上限">
+                                                            <ImageIcon className="size-3.5 text-stone-400" />
+                                                            {m.maxImages}
+                                                        </span>
+                                                        {m.maxVideos > 0 ? (
+                                                            <span className="inline-flex items-center gap-1" title="参考视频上限">
+                                                                <Film className="size-3.5 text-stone-400" />
+                                                                {m.maxVideos}
+                                                            </span>
+                                                        ) : null}
+                                                        {m.maxAudios > 0 ? (
+                                                            <span className="inline-flex items-center gap-1" title="参考音频上限">
+                                                                <Music className="size-3.5 text-stone-400" />
+                                                                {m.maxAudios}
+                                                            </span>
+                                                        ) : null}
+                                                    </div>
+                                                </td>
+
+                                                {/* 参考单价 */}
+                                                <td className="whitespace-nowrap py-3.5 pr-6 pl-3 text-right">
+                                                    <div className="inline-flex items-baseline gap-1 font-mono tabular-nums">
+                                                        <span className="text-[14px] font-semibold text-stone-900 dark:text-amber-300">
+                                                            {m.priceMain}
+                                                        </span>
+                                                        {m.priceUnit ? (
+                                                            <span className="font-sans text-[11px] text-stone-400">
+                                                                {m.priceUnit}
+                                                            </span>
+                                                        ) : null}
+                                                    </div>
+                                                    {m.priceSub ? (
+                                                        <div className="mt-0.5 font-mono text-[10.5px] tabular-nums text-stone-400 dark:text-stone-500">
+                                                            {m.priceSub}
+                                                        </div>
+                                                    ) : null}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
                                 </tbody>
                             </table>
                         </div>
+
                         {promoVideoModels.length > 0 && primaryVideoModels.length > 0 ? (
-                            <div className="border-t border-stone-100 px-5 py-2.5 text-center dark:border-stone-800">
+                            <div className="border-t border-stone-100 px-6 py-2.5 text-center dark:border-stone-800">
                                 <button
                                     type="button"
                                     onClick={() => setShowPromoModels((v) => !v)}
@@ -830,32 +1154,51 @@ while True:
                         ) : null}
                     </>
                 )}
-            </div>
+            </section>
 
             {/* 快速接入文档 */}
-            <div className="overflow-hidden rounded-2xl border border-stone-200/90 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-stone-800 dark:bg-stone-900">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 px-5 py-4 dark:border-stone-800">
-                    <div className="flex items-center gap-2.5">
-                        <div className="flex size-8 items-center justify-center rounded-xl bg-blue-500/12 text-blue-600 dark:text-blue-400">
-                            <Code2 className="size-4" />
-                        </div>
-                        <div>
-                            <div className="text-sm font-semibold text-stone-900 dark:text-stone-100">快速接入示例</div>
-                            <div className="text-[11px] text-stone-400 dark:text-stone-500">
-                                标准异步任务模式：提交任务 → 轮询状态 → 获取成片地址
-                            </div>
-                        </div>
+            <section className="overflow-hidden rounded-2xl border border-stone-200/85 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.02)] dark:border-stone-800 dark:bg-stone-900">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-6 py-4 dark:border-stone-800">
+                    <div>
+                        <h3 className="m-0 text-[15px] font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+                            快速接入示例
+                        </h3>
+                        <p className="mt-0.5 mb-0 text-xs text-stone-500 dark:text-stone-400">
+                            标准异步三步法：提交任务 → 轮询状态 → 获取成片地址（点击上方任意 Model ID 自动切换示例）
+                        </p>
                     </div>
+
+                    {videoModels.length > 0 ? (
+                        <div className="flex items-center gap-2 text-xs text-stone-500">
+                            <span className="hidden sm:inline">示例模型</span>
+                            <Select
+                                size="small"
+                                value={sampleModel}
+                                onChange={(val) => setDocModelId(val)}
+                                className="w-52"
+                                options={videoModels.map((m) => ({
+                                    value: m.id,
+                                    label: m.id,
+                                }))}
+                            />
+                        </div>
+                    ) : null}
                 </div>
 
-                <div className="space-y-4 p-5">
-                    {/* 精致代码窗口 */}
-                    <div className="overflow-hidden rounded-xl border border-stone-800 bg-[#0d1117] shadow-sm">
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-white/[0.03] px-4 py-2.5">
+                <div className="space-y-5 p-6">
+                    {/* Dark Code Window */}
+                    <div className="overflow-hidden rounded-xl border border-stone-800 bg-[#0D0E12] shadow-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-white/[0.025] px-4 py-2.5">
                             <div className="flex items-center gap-3">
-                                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-300">
+                                <div className="flex items-center gap-1.5" aria-hidden>
+                                    <span className="size-2.5 rounded-full bg-white/15" />
+                                    <span className="size-2.5 rounded-full bg-white/15" />
+                                    <span className="size-2.5 rounded-full bg-white/15" />
+                                </div>
+                                <div className="h-3.5 w-px bg-white/10" />
+                                <span className="inline-flex items-center gap-1.5 font-mono text-[11.5px] text-stone-400">
                                     <Terminal className="size-3.5 text-amber-400" />
-                                    请求示例
+                                    {sampleModel}
                                 </span>
                                 <div className="inline-flex rounded-lg bg-white/[0.06] p-0.5 text-xs">
                                     {(["curl", "python"] as const).map((lang) => (
@@ -863,9 +1206,9 @@ while True:
                                             key={lang}
                                             type="button"
                                             onClick={() => setDocLang(lang)}
-                                            className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition ${
+                                            className={`cursor-pointer rounded-md px-2.5 py-0.5 text-[11.5px] font-medium transition ${
                                                 docLang === lang
-                                                    ? "bg-white/15 text-white shadow-xs"
+                                                    ? "bg-white/15 text-white"
                                                     : "text-stone-400 hover:text-stone-200"
                                             }`}
                                         >
@@ -880,7 +1223,7 @@ while True:
                                     copyText(activeCode, "已复制示例代码");
                                     flashCopied(`code-${docLang}`);
                                 }}
-                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.06] px-2.5 py-1 text-xs font-medium text-stone-200 transition hover:bg-white/15"
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.05] px-2.5 py-1 text-xs font-medium text-stone-200 transition hover:bg-white/12"
                             >
                                 {copiedTag === `code-${docLang}` ? (
                                     <>
@@ -895,19 +1238,19 @@ while True:
                                 )}
                             </button>
                         </div>
-                        <pre className="thin-scrollbar m-0 overflow-x-auto p-4 font-mono text-[12px] leading-6 text-stone-200">
+                        <pre className="thin-scrollbar m-0 overflow-x-auto p-5 font-mono text-[12px] leading-6 text-stone-200">
                             <code>{activeCode}</code>
                         </pre>
                     </div>
 
-                    {/* 请求字段速查 */}
+                    {/* 请求参数速查 */}
                     <div className="overflow-x-auto rounded-xl border border-stone-200/80 dark:border-stone-800">
                         <table className="w-full border-collapse text-left text-xs">
                             <thead>
                                 <tr className="border-b border-stone-100 bg-stone-50/80 text-[11px] font-medium text-stone-400 dark:border-stone-800 dark:bg-stone-800/40 dark:text-stone-500">
-                                    <th className="px-4 py-2.5">字段名</th>
+                                    <th className="py-2.5 pr-4 pl-4">字段名</th>
                                     <th className="px-3 py-2.5">必填</th>
-                                    <th className="px-4 py-2.5">说明</th>
+                                    <th className="py-2.5 pr-4 pl-4">说明</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-stone-100 text-stone-700 dark:divide-stone-800/80 dark:text-stone-300">
@@ -920,27 +1263,27 @@ while True:
                                     ["input_reference", false, "multipart 文件字段，可重复传入多张参考图（总请求体 ≤ 50MB）"],
                                     ["videos / audios", false, "参考视频 / 参考音频文件字段（仅支持该能力的模型可用）"],
                                 ].map(([field, req, desc]) => (
-                                    <tr key={String(field)}>
-                                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[12px] font-medium text-stone-900 dark:text-stone-100">
+                                    <tr key={String(field)} className="hover:bg-stone-50/50 dark:hover:bg-stone-800/20">
+                                        <td className="whitespace-nowrap py-2.5 pr-4 pl-4 font-mono text-[12px] font-medium text-stone-900 dark:text-stone-100">
                                             {String(field)}
                                         </td>
                                         <td className="whitespace-nowrap px-3 py-2.5">
                                             {req ? (
-                                                <span className="rounded bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+                                                <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
                                                     必填
                                                 </span>
                                             ) : (
                                                 <span className="text-[11px] text-stone-400">可选</span>
                                             )}
                                         </td>
-                                        <td className="px-4 py-2.5 text-stone-500 dark:text-stone-400">{String(desc)}</td>
+                                        <td className="py-2.5 pr-4 pl-4 text-stone-500 dark:text-stone-400">{String(desc)}</td>
                                     </tr>
                                 ))}
                             </tbody>
                         </table>
                     </div>
                 </div>
-            </div>
+            </section>
 
             {/* 新建 / 编辑 API 密钥弹窗 */}
             <Modal

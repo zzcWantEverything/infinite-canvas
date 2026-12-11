@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { ReactNode } from "react";
-import { BetweenHorizontalStart, GalleryHorizontalEnd, GalleryHorizontal, Group, Pencil, Plus, Sparkles, Trash2, Ungroup } from "lucide-react";
+import { BetweenHorizontalStart, GalleryHorizontalEnd, GalleryHorizontal, Group, ListOrdered, Pencil, Plus, Sparkles, Trash2, Ungroup } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -8,7 +8,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { ContextMenuState } from "@/types/canvas";
 import type { VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 
-export function CanvasNodeContextMenu({ menu, canCaptureVideoFrame, canGroup, canUngroup, canBatchGenerateGroup, onClose, onCaptureVideoFrame, onRename, onDuplicate, onGroup, onUngroup, onBatchGenerateGroup, onDelete }: { menu: ContextMenuState; canCaptureVideoFrame: boolean; canGroup?: boolean; canUngroup?: boolean; canBatchGenerateGroup?: boolean; onClose: () => void; onCaptureVideoFrame: (position: VideoFramePosition) => void; onRename?: () => void; onDuplicate: () => void; onGroup?: () => void; onUngroup?: () => void; onBatchGenerateGroup?: () => void; onDelete: () => void }) {
+export function CanvasNodeContextMenu({ menu, canCaptureVideoFrame, canGroup, canUngroup, canBatchGenerateGroup, batchGenerateGroupLabel, canBatchRenameGroup, onClose, onCaptureVideoFrame, onRename, onDuplicate, onGroup, onUngroup, onBatchGenerateGroup, onBatchRenameGroup, onDelete }: { menu: ContextMenuState; canCaptureVideoFrame: boolean; canGroup?: boolean; canUngroup?: boolean; canBatchGenerateGroup?: boolean; batchGenerateGroupLabel?: string; canBatchRenameGroup?: boolean; onClose: () => void; onCaptureVideoFrame: (position: VideoFramePosition) => void; onRename?: () => void; onDuplicate: () => void; onGroup?: () => void; onUngroup?: () => void; onBatchGenerateGroup?: () => void; onBatchRenameGroup?: () => void; onDelete: () => void }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
@@ -36,7 +36,8 @@ export function CanvasNodeContextMenu({ menu, canCaptureVideoFrame, canGroup, ca
                     <div className="my-1 border-t" style={{ borderColor: theme.toolbar.border }} />
                 </>
             ) : null}
-            {menu.type === "node" && canBatchGenerateGroup && onBatchGenerateGroup ? <MenuButton icon={<Sparkles className="size-4 text-amber-500" />} label={t("canvas.nodeToolbar.batchGenerateGroupTitle")} onClick={onBatchGenerateGroup} /> : null}
+            {menu.type === "node" && canBatchGenerateGroup && onBatchGenerateGroup ? <MenuButton icon={<Sparkles className="size-4 text-amber-500" />} label={batchGenerateGroupLabel || t("canvas.nodeToolbar.batchGenerateGroupTitle")} onClick={onBatchGenerateGroup} /> : null}
+            {menu.type === "node" && canBatchRenameGroup && onBatchRenameGroup ? <MenuButton icon={<ListOrdered className="size-4 text-blue-500" />} label={t("canvas.nodeToolbar.batchRenameGroupTitle")} onClick={onBatchRenameGroup} /> : null}
             {menu.type === "node" && canGroup ? <MenuButton icon={<Group className="size-4" />} label={t("canvas.nodeToolbar.group")} onClick={onGroup} /> : null}
             {menu.type === "node" && canUngroup ? <MenuButton icon={<Ungroup className="size-4" />} label={t("canvas.nodeToolbar.ungroup")} onClick={onUngroup} /> : null}
             {menu.type === "node" && onRename ? <MenuButton icon={<Pencil className="size-4" />} label={t("canvas.nodeToolbar.rename")} onClick={onRename} /> : null}

@@ -81,10 +81,12 @@ export function AppUpdateBanner() {
                         if (!url) return false;
                         try {
                             const sep = url.includes("?") ? "&" : "?";
+                            const pricingHeaders: Record<string, string> = { Accept: "application/json" };
+                            if (liveSession?.token) pricingHeaders.Authorization = `Bearer ${liveSession.token}`;
                             const res = await fetch(withLocalProxy(`${url}${sep}_v=${Date.now()}`), {
                                 cache: "no-store",
                                 credentials: "include",
-                                headers: { Accept: "application/json" },
+                                headers: pricingHeaders,
                             });
                             if (!res.ok) return false;
                             const json = (await res.json()) as unknown;

@@ -66,7 +66,7 @@ export function CanvasStoryboardImportModal({ open, nodes, effectiveConfig, onCl
     const [showAllUnmatched, setShowAllUnmatched] = useState(false);
 
     const [videoModel, setVideoModel] = useState("");
-    const [vquality, setVquality] = useState("720");
+    const [vquality, setVquality] = useState("480");
     const [videoSize, setVideoSize] = useState("720x1280");
     const [videoSeconds, setVideoSeconds] = useState("15");
     const [videoGenerateAudio, setVideoGenerateAudio] = useState("true");
@@ -132,7 +132,7 @@ export function CanvasStoryboardImportModal({ open, nodes, effectiveConfig, onCl
         setVideoModel(nextModel);
         const bare = modelOptionName(nextModel);
         const cap = videoModelCapability(bare);
-        const nextVquality = (bare ? videoModelDefaultResolution(bare) : undefined) || vquality || "720";
+        const nextVquality = (bare ? videoModelDefaultResolution(bare) : undefined) || vquality || "480";
         const currentRatio = inferVideoRatio(videoSize || "9:16");
         const nextRatio =
             cap && cap.ratios.length && !cap.ratios.includes(currentRatio)

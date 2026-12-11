@@ -7,7 +7,11 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { applyAutoMentionReplacements, type AutoMentionAnalysis } from "@/lib/canvas/canvas-prompt-auto-mention";
-import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import {
+    endsWithDisplayName,
+    meaningfulAssetDisplayName,
+    type CanvasResourceReference,
+} from "@/lib/canvas/canvas-resource-references";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
 import { CanvasAutoMentionBar } from "./canvas-auto-mention-bar";
@@ -78,13 +82,24 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
         if (document.activeElement === editor && value === lastEmittedRef.current) return;
         clearChipHover();
         editor.textContent = "";
+        let precedingText = "";
         tokens.forEach((token) => {
             if (token.type === "text") {
                 editor.append(document.createTextNode(token.value));
+                precedingText += token.value;
                 return;
             }
             const input = referenceById.get(token.nodeId);
-            if (input) editor.append(createReferenceChip(input, inputs, theme, openImagePreview));
+            if (input) {
+                const label = resourceLabel(input, inputs);
+                const displayName = meaningfulAssetDisplayName(input.title, label);
+                const hasPrecedingTitle = Boolean(
+                    (displayName && endsWithDisplayName(precedingText, displayName)) ||
+                        (input.title && endsWithDisplayName(precedingText, input.title)),
+                );
+                editor.append(createReferenceChip(input, inputs, theme, openImagePreview, hasPrecedingTitle));
+                precedingText = "";
+            }
         });
         lastEmittedRef.current = value;
     }, [inputs, referenceById, theme, tokens, value]);
@@ -147,18 +162,30 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
         const editor = editorRef.current;
         if (!editor) return;
         removeActiveMention();
-        const chip = createReferenceChip(input, inputs, theme, openImagePreview);
+        const beforeText = textBeforeCaret();
+        const label = resourceLabel(input, inputs);
+        const displayName = meaningfulAssetDisplayName(input.title, label);
+        const alreadyHasTitle = Boolean(displayName && endsWithDisplayName(beforeText, displayName));
+        const prefixText =
+            displayName && !alreadyHasTitle
+                ? `${displayName} `
+                : alreadyHasTitle && beforeText && !/[\s\u00A0]$/.test(beforeText)
+                  ? " "
+                  : "";
+        const chip = createReferenceChip(input, inputs, theme, openImagePreview, Boolean(displayName));
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
         if (range) {
             range.insertNode(space);
             range.insertNode(chip);
+            if (prefixText) range.insertNode(document.createTextNode(prefixText));
             range.setStartAfter(space);
             range.collapse(true);
             selection?.removeAllRanges();
             selection?.addRange(range);
         } else {
+            if (prefixText) editor.append(document.createTextNode(prefixText));
             editor.append(chip, space);
             placeCaretAtEnd(editor);
         }
@@ -360,34 +387,97 @@ function ResourcePreview({ input }: { input: NodeGenerationInput }) {
     );
 }
 
-function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationInput[], theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
+function createReferenceChip(
+    input: NodeGenerationInput,
+    inputs: NodeGenerationInput[],
+    theme: (typeof canvasThemes)[keyof typeof canvasThemes],
+    onImagePreview: (url: string) => void,
+    hasPrecedingTitle = false,
+) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
     wrapper.dataset.referenceNodeId = input.nodeId;
-    wrapper.className = "mx-px inline-flex h-7 max-w-40 items-center justify-center overflow-hidden rounded-md border px-1 text-xs leading-none align-middle";
-    Object.assign(wrapper.style, chipStyle(theme));
+    const label = resourceLabel(input, inputs);
+    const displayName = meaningfulAssetDisplayName(input.title, label);
+    const chipText =
+        input.type === "text"
+            ? input.text || displayName || label
+            : hasPrecedingTitle
+              ? label
+              : displayName || label;
+    wrapper.title = displayName ? `${displayName} (${label})` : input.type === "group" ? input.title : input.text || input.title || label;
+
     if (input.type === "image" && input.image) {
         const previewUrl = input.image.dataUrl;
+        wrapper.className = "mx-0.5 inline-flex h-6 max-w-44 cursor-pointer select-none items-center gap-1 overflow-hidden rounded-md border pl-0.5 pr-1.5 text-[11px] font-medium leading-none align-middle";
+        Object.assign(wrapper.style, chipStyle(theme));
         const image = document.createElement("img");
         image.src = previewUrl;
         image.alt = input.title;
-        image.className = "size-6 rounded object-cover";
-        wrapper.className = "mx-px inline-flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded align-middle";
+        image.className = "size-5 shrink-0 rounded-[4px] object-cover";
+        const text = document.createElement("span");
+        text.className = "block truncate";
+        text.textContent = chipText;
         wrapper.appendChild(image);
+        wrapper.appendChild(text);
         wrapper.addEventListener("click", (event) => {
             event.preventDefault();
             event.stopPropagation();
             onImagePreview(previewUrl);
         });
-    } else {
-        wrapper.className = `mx-px inline-flex h-7 max-w-40 items-center justify-center overflow-hidden rounded-md border px-1 text-xs leading-none align-middle${input.type === "video" && input.video?.url ? " cursor-pointer" : ""}`;
-        wrapper.title = input.type === "group" ? input.title : input.text || input.title;
+    } else if (input.type === "video") {
+        wrapper.className = `mx-0.5 inline-flex h-6 max-w-44 select-none items-center gap-1 overflow-hidden rounded-md border pl-0.5 pr-1.5 text-[11px] font-medium leading-none align-middle${input.video?.url ? " cursor-pointer" : ""}`;
+        Object.assign(wrapper.style, chipStyle(theme));
+        const thumb = document.createElement("span");
+        thumb.className = "inline-flex size-5 shrink-0 items-center justify-center overflow-hidden rounded-[4px] bg-black/85 text-white";
+        if (input.video?.url) {
+            const video = document.createElement("video");
+            video.src = input.video.url;
+            video.muted = true;
+            video.playsInline = true;
+            video.preload = "metadata";
+            video.className = "size-full object-cover";
+            thumb.appendChild(video);
+        } else {
+            thumb.appendChild(createVideoIconElement());
+        }
         const text = document.createElement("span");
         text.className = "block truncate";
-        text.textContent = input.type === "text" ? input.text || input.title : input.title;
+        text.textContent = chipText;
+        wrapper.appendChild(thumb);
+        wrapper.appendChild(text);
+    } else {
+        wrapper.className = "mx-0.5 inline-flex h-6 max-w-44 select-none items-center justify-center overflow-hidden rounded-md border px-1.5 text-[11px] font-medium leading-none align-middle";
+        Object.assign(wrapper.style, chipStyle(theme));
+        const text = document.createElement("span");
+        text.className = "block truncate";
+        text.textContent = chipText;
         wrapper.appendChild(text);
     }
     return wrapper;
+}
+
+function createVideoIconElement() {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("class", "size-3 opacity-85");
+    const rect = document.createElementNS(svgNS, "rect");
+    rect.setAttribute("x", "2");
+    rect.setAttribute("y", "6");
+    rect.setAttribute("width", "14");
+    rect.setAttribute("height", "12");
+    rect.setAttribute("rx", "2");
+    const path = document.createElementNS(svgNS, "path");
+    path.setAttribute("d", "m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5");
+    svg.appendChild(rect);
+    svg.appendChild(path);
+    return svg;
 }
 
 // Elements whose boundaries must survive serialization as hard line breaks, so that

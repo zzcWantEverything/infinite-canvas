@@ -187,7 +187,7 @@ cd web && npx prettier --check <file>
 - **「剩余 xx 份」徽章排查口诀**（`ModelStockBadge` → `catalogVariantStock(name)`）：前端只渲染 `/api/user/models/catalog` 下发的 `variants[].stock.remaining`，前端不会主动隐藏。若徽章消失先查两处：① 后端 `../new-api` CH#11 的 `setting.catalog_sync.format` 是否仍为 `"lingjing_models"`（已修后台编辑渠道覆盖 Bug）；② 上游 `https://ai.ljvideo.cn/api/models` 是否把对应限量模型（如 `model-383098755454392198` 全模态旗舰）标为 `MAINTENANCE` 被 `catalog_sync` 软下线（若需单条豁免，可在后端对其设 `sync_blocked=1`）。
 - **媒体/视频上传大小上限单一权威来源**：`web/src/lib/media-upload-limits.ts`——参考素材单文件与视频请求总包上限 **`50MB`**（`MAX_REFERENCE_MEDIA_MB` / `MAX_VIDEO_REQUEST_TOTAL_MB`，对齐 `../new-api` `mediaHostMaxFileBytes = 50 << 20`、imgbed `MAX_BYTES=50` 与 Nginx `/etc/nginx/snippets/imgbed-proxy.conf` `client_max_body_size 55m`）；画布云端媒体上限 **`200MB`**（`MAX_CANVAS_MEDIA_MB`）。
 - **上传原则：快失败、少兜底**——超限直接明确提示体积上限，不做隐式压缩或冗余降级；`web/src/services/api/http.ts` 与 `web/src/lib/upstream-error.ts` 透传 `413` / `415` 明确提示。
-- **图床停用与参考图转存迁移（2026-12-04）**：`../new-api` 任务插件参考图已切至腾讯云 COS（`media/ephemeral-refs/`）+ CDN（`https://media.huayou.cloud`），`imgbed` 容器已停用（Nginx `/imgbed/public/` 保留静态只读、`/imgbed/upload` 返 `503`）。画布/短剧/素材库展示 0 依赖 `imgbed`；若未来重开火山直连（CH#12），需先将 `web/src/services/api/video.ts` 的 `/imgbed/upload` 改为 COS 预签名直传。
+- **图床停用与参考图转存迁移（2026-12-04 / 12-09）**：`../new-api` 任务插件参考图已切至腾讯云 COS（`media/ephemeral-refs/`）+ CDN（`https://media.huayou.cloud`，2026-12-09 已修 `cos.go` `public, max-age=86400` 并在 CDN 开启 30 天强制缓存与合并回源）；画布/短剧/素材库展示 0 依赖 `imgbed`，2026-12-09 已彻底移除服务器 `imgbed` 容器、镜像与 `/home/ubuntu/imgbed` 目录。若未来重开火山直连（CH#12），需先将 `web/src/services/api/video.ts` 的 `/imgbed/upload` 改为 COS 预签名直传。
 
 ## 画布本地 Agent 与插件（2026-12-03）
 
@@ -214,3 +214,31 @@ cd web && npx prettier --check <file>
 - **风格封面图与云端还原**：20 套预设风格封面位于 `web/public/drama-styles/<id>.webp`（`640×400` WebP），由 `web/src/config/drama-styles.ts` 的 `coverImage` 引用；自定义风格封面走 `generateDramaStyleCover`，云端持久化存 `coverStorageKey` 并经 `hydrateVaultDoc` 还原签名链接。
 - **外部脚本调 `/v1/tasks/{id}/artifacts` 坑**：网关返回的 `content_url` 指向内部 `http://localhost:3000/v1/tasks/...`，外部脚本拉取产物时须将 origin 改写为 `https://huayou.cloud`（对齐 `web/src/services/api/image.ts` 的 `fetchImageTaskUrls`）并带 `User-Agent: Mozilla/5.0` 与 `Authorization: Bearer`。
 - **工作区未提交状态提醒**：短剧首版已提交 `94a5ac2`；后续三轮迭代（`15s/30s` 手动选择、实时 `@` 芯片放大弹窗与参考图上限修复、20 套风格封面图+自定义 AI 封面）已部署验证过生产环境，但当前仍以未提交状态保留在本地工作区（`drama/*`、`shot-prompt-editor.tsx`、`drama-styles/*` 等）。
+
+## 画布分镜导入、一键生成、封面缓存与视频开放 API（2026-12-06 ~ 12-08）
+
+- **画布视频节点首帧封面缓存（方案 B，`831975e`）**：视频节点启用并发 3 的可中断首帧抽取队列 + IndexedDB `video_previews` 缓存 + `IntersectionObserver` 可视区按需加载，并在本地上传/云端生成完成时预热写入，解决大画布下视频节点黑框不显示封面问题。
+- **钱包页精简（`bbbaea9`）**：`web/src/pages/profile/index.tsx` 移除「总用量」卡片，仅保留「当前余额」与「API 请求」。
+- **分镜 MD 批量导入（`6731794` / `f4d4db3`）**：
+  - 底部工具栏 `canvas-toolbar.tsx` 新增「导入分镜 MD」按钮，弹窗 `web/src/components/canvas/canvas-storyboard-import-modal.tsx` + 解析与排布器 `web/src/lib/canvas/storyboard-markdown.ts`。
+  - 按 `## 标题` + ```` ```text ```` 代码块逐段提取分镜（兼容无代码块标题与裸代码块），自动识别画幅与时长；弹窗内支持自定义分组名、导入范围、每行列数、节点命名方式，并内置「批量模型与参数」选择器（复用 `ModelPicker` + `VideoSettingsPanel`）一次性写入所有新建视频节点。
+  - 自动复用 `analyzePromptAutoMentions` 匹配画布已有 `@素材名`（去扩展名、长名称优先、同名消歧、按 `[出镜角色-物品-场景]` 去噪未匹配叙述碎片），按无遮挡网格排布于现有画布右侧 `+160px`（列距 `48px`、行距 `88px`），打包为单个 `Group`（`Group` 节点排在成员之前保 z-order），自动连线并把 `@素材名` 替换为对应画布引用标签（`图片1` 等）。
+  - 分组内边距调整（`694dcd3`）：`web/src/lib/canvas/canvas-node-geometry.ts` 设 `GROUP_WRAP_TOP_PADDING = 104`、`GROUP_WRAP_PADDING = 32`（`snapNodesIntoGroup` 同步使用），`canvas-node.tsx` 组标题栏 `px-3.5 pt-2`，避免组名与第一行视频节点标题重叠。
+- **分组一键生成视频（`cda30c8` / `e296070` / `c8605c6`）**：
+  - 分组悬浮工具栏（`canvas-node-hover-toolbar.tsx`）与右键菜单（`canvas-context-menu.tsx`）新增「一键生成」，打开二次确认弹窗 `web/src/components/canvas/canvas-group-batch-generate-modal.tsx`（确认模型、参数、待生成清单，支持跳过生成中/已完成或勾选覆盖重生成）。
+  - ⚠️ **AntD `Alert` 浅色主题坑（`e296070`）**：全站样式会把浅色模式 `.ant-alert-info` 覆盖成深灰底色导致文字难读，弹窗内提示卡片应改用随 `colorTheme` 自适应的自定义圆角容器，不要直接用 `<Alert type="info" />`。
+  - **防卡顿逐个串行提交（`c8605c6`）**：`project.tsx` 的 `handleBatchGenerateGroup` 改为严格 1 个接 1 个串行提交（每节点 `requestAnimationFrame` + `350ms` 间隔，仅在轮到该节点时置 `loading` 避免 200+ 同时转圈），底部显示实时悬浮进度胶囊与「停止剩余」按钮，遇到余额/额度不足自动熔断停止后续提交；后台轮询与保存视频统一走最多 3 并发信号量（首次查询先等 `VIDEO_POLL_INTERVAL + 0~4s` 抖动）。
+- **个人中心「视频 API」开放门户（`c590b45` / `768d2b9` + 2026-12-08 视觉重做）**：
+  - `web/src/pages/profile/index.tsx` 外层全宽滚动（避免居中悬浮滚动条），「钱包 / 视频 API」黑胶囊切换（`?tab=api`，API Tab 宽屏 `max-w-[1440px]`），`user-menu-button.tsx` 新增「视频 API 密钥」快捷入口。
+  - `web/src/services/api/auth.ts` 补齐 `/api/token/` 全套 CRUD（列表 `?p=0&size=100`、新建、编辑、状态切换 `?status_only=true`、删除、明文复制 `POST /api/token/{id}/key`）。
+  - `web/src/pages/profile/components/video-api-panel.tsx` 采用暗色 Studio Hero 接入概览、API Key 管理（新建默认锁定视频模型白名单）、带搜索与筛选胶囊的单行高密度 5 列模型定价表（`splitDisplayName` 将末尾括号备注拆为浅色副标、多档/按秒价逐档展示）、交互式联动 `cURL / Python` 示例与参数速查表。
+- **视频模型下拉列表分组、最低档报价与默认清晰度（2026-12-08 重构）**：`web/src/lib/model-picker-groups.ts` + `web/src/components/model-picker.tsx` 在视频模式（`sortVideoItems: true`）固定按 **超快特惠官渠 · 4分钟出片（置顶，2.5 优先于 2.0，组内价格升序） → Seedance 2.5 · 按次 → Seedance 2.5 · 按秒 → Seedance 2.0 · 按次 → Seedance 2.0 · 按秒 → 其他模型 · 按次 → 其他模型 · 按秒** 分组；下拉报价 `optionResolution` 对视频始终取各模型**最低清晰度档**（`480 < 720 < 1080 < 2k < 4k`），`videoModelDefaultResolution`（`web/src/config/video-models.ts`）与初始 `vquality` 默认值（`use-config-store.ts`、分镜导入/分组一键生成弹窗、`video-settings-panel.tsx`）统一按各模型最低支持档落档（不再强制默认 720P）；图片/对话下拉框沿用原逻辑。
+- **画布提示词 `@图片/视频` 同时展示原文字与缩略图、删除素材保留原文字（2026-12-09）**：
+  - `web/src/lib/canvas/canvas-prompt-auto-mention.ts`（`applyAutoMentionReplacements`）与 `canvas-prompt-chip-input.tsx` / `canvas-config-composer.tsx`（手打 `@` 选素材 `insertReference`）均改为保留原文字并在其旁附带引用标签（如 `@乔宁护士C01` → `乔宁护士C01 图片1` / `乔宁护士C01 @[node:id]`），前文已紧挨同名文字时自动去重；
+  - Chip 渲染（`createReferenceChip`）统一升级为带缩略图 + 文本的胶囊：图片显示缩略图 + 标签（支持悬停大图与点击灯箱），视频显示 `<video muted playsInline preload="metadata">` 缩略图/视频图标 + 标签（支持悬停播放预览）；前文已有对应素材名时显示编号（如 `图片1` / `参考视频 1`）不重复展示名字，旧提示词中孤立编号芯片则直接展示素材名 + 缩略图；
+  - `web/src/lib/canvas/canvas-resource-references.ts` 的 `remapPromptReferences` 与新增 `reconcileConfigComposerReferences`（已接入 `reconcileNodePromptsOnReferenceChange`）在节点被删除或断开连线时，仅移除失效的引用标签/令牌而完整保留前文原文字；对于旧提示词中无前文文字的孤立标签，自动回退还原为去扩展名的素材名称（泛化占位标题如「图片/空图片节点」则干净清理）。
+- **画布组节点批量改名（2026-12-09）**：组节点悬浮工具栏（`canvas-node-hover-toolbar.tsx`「批量改名」）与右键菜单（`canvas-context-menu.tsx`「批量编辑组内节点名称」）新增入口，弹窗 `web/src/components/canvas/canvas-group-batch-rename-modal.tsx` + 排序与编号纯函数 `web/src/lib/canvas/canvas-group-batch-rename.ts`：默认按视觉网格「从左到右·从上到下」排布生成 `分镜1` / `分镜2` / `分镜3`…，支持常用前缀一键切换（分镜/镜头/剧情/角色/场景/图/纯数字）、起始号、补零位数（`1,2,3` / `01,02` / `001`）、后缀、排序方向、混合节点按类型筛选、勾选跳过及单行微调，确认后单次原子写入 `nodes`（支持单步 Ctrl+Z 撤销与自动云同步）。
+- **「我的资产」页刷新 404 修复（2026-12-09）**：Nginx `/etc/nginx/sites-available/frontend` 已添加 `location = /assets` 与 `location = /assets/` 精确路由到 `/index.html`（静态资源仍走 `/assets/` 下具体文件路径），勿删。
+- **画布组节点一键批量生成扩展至图片节点（2026-12-10）**：`web/src/components/canvas/canvas-group-batch-generate-modal.tsx`、`canvas-node-hover-toolbar.tsx`、`canvas-context-menu.tsx` 与 `web/src/pages/canvas/project.tsx` 同步支持组内**图片节点与视频节点**批量生成（混合组可切换类型或分别批量触发、3 并发队列、进度胶囊、取消剩余与余额不足自动熔断）。
+- **当前线上前端版本**：`releases/web/20261210-1030`。
+- **服务器 Docker 打包前端要点**：本机 Windows `vite build` 若遇 esbuild 锁，可设 `$env:TEMP` / `$env:TMP` 指向 `web/node_modules/.tmp-build` 直接本地构建，或 `git archive` 传 `newapi:/tmp/` 后在 `node:22-alpine` 容器挂载仓库根目录 `-v /tmp/huayou-web-build:/repo -w /repo/web` 并加 `--registry=https://registry.npmmirror.com`。

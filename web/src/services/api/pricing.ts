@@ -8,6 +8,8 @@
 // 只要同源请求就能拿到结果。此前的实现把 apiKey 当成硬前置条件，一旦某个面板拿到的 config 没有
 // 填 apiKey 就直接 return，倍率永远是 1（表现为价格恰好等于单价，肉眼看不出来）。
 import { withLocalProxy } from "@/stores/use-config-store";
+import { useUserStore } from "@/stores/use-user-store";
+import { refreshAccessToken } from "./session";
 
 export type PricingRatioSnapshot = {
     /** 当前用户所在分组的倍率。 */
@@ -57,8 +59,10 @@ type RawPricingPayload = {
 const CACHE_TTL = 5 * 60 * 1000;
 
 let cachedSnapshot: PricingSnapshot | null = null;
+let cachedUserId: number | null = null;
 let cachedAt = 0;
 let inflight: Promise<PricingSnapshot | null> | null = null;
+let inflightUserId: number | null = null;
 
 /**
  * 候选地址：同源相对路径优先。
@@ -110,12 +114,20 @@ export function buildPricingModels(payload: RawPricingPayload | null | undefined
     return models;
 }
 
-async function requestPricing(url: string, apiKey?: string) {
+class PricingHttpError extends Error {
+    status: number;
+    constructor(status: number) {
+        super(`pricing ${status}`);
+        this.status = status;
+    }
+}
+
+async function requestPricing(url: string, bearerToken?: string) {
     const headers: Record<string, string> = { Accept: "application/json" };
-    const trimmedKey = (apiKey || "").trim();
-    if (trimmedKey) headers.Authorization = `Bearer ${trimmedKey}`;
+    const trimmedToken = (bearerToken || "").trim();
+    if (trimmedToken) headers.Authorization = `Bearer ${trimmedToken}`;
     const response = await fetch(withLocalProxy(url), { headers, credentials: "include" });
-    if (!response.ok) throw new Error(`pricing ${response.status}`);
+    if (!response.ok) throw new PricingHttpError(response.status);
     const payload = (await response.json()) as RawPricingPayload;
     if (!payload?.success) throw new Error("pricing unavailable");
     return payload;
@@ -123,45 +135,82 @@ async function requestPricing(url: string, apiKey?: string) {
 
 /**
  * 读取分组倍率与整张模型价目表。失败返回 null（调用方按 1 兜底、价格回退内置表），
- * 且不缓存失败结果，下次挂载会重试。同一个 baseUrl 只发一轮请求，避免多个面板各拉一次。
+ * 且不缓存失败结果，下次挂载会重试。同一个用户只发一轮请求，避免多个面板各拉一次。
+ * 登录态下优先携带 dashboard access token，使后端 /api/pricing 返回该用户的专属模型定价与分组倍率。
  */
 export function fetchPricingSnapshot(baseUrl: string, apiKey?: string): Promise<PricingSnapshot | null> {
-    if (cachedSnapshot && Date.now() - cachedAt < CACHE_TTL) return Promise.resolve(cachedSnapshot);
-    if (inflight) return inflight;
+    const session = useUserStore.getState().session;
+    const currentUserId = session?.user?.id ?? null;
+    const sessionToken = (session?.token || "").trim();
 
-    const attempts: Array<{ url: string; apiKey?: string }> = [];
+    if (cachedSnapshot && cachedUserId === currentUserId && Date.now() - cachedAt < CACHE_TTL) {
+        return Promise.resolve(cachedSnapshot);
+    }
+    if (inflight && inflightUserId === currentUserId) return inflight;
+
+    const attempts: Array<{ url: string; token?: string; isSessionToken?: boolean }> = [];
+    const trimmedApiKey = (apiKey || "").trim();
     for (const url of pricingCandidates(baseUrl)) {
+        // 已登录时优先带 session access token，确保拿到该用户专属定价。
+        if (sessionToken) attempts.push({ url, token: sessionToken, isSessionToken: true });
+        if (trimmedApiKey && trimmedApiKey !== sessionToken) attempts.push({ url, token: trimmedApiKey });
+        // 兜底：未登录或鉴权失败时退回公开定价。
         attempts.push({ url });
-        // 带上 key 再试一次：多分组场景下只有鉴权后才能确定自己的分组。
-        if ((apiKey || "").trim()) attempts.push({ url, apiKey });
     }
 
+    let refreshedOnce = false;
     const task = (async () => {
         for (const attempt of attempts) {
             try {
-                const payload = await requestPricing(attempt.url, attempt.apiKey);
+                const payload = await requestPricing(attempt.url, attempt.token);
                 const ratio = pickGroupRatio(payload);
                 if (!ratio) continue;
                 const snapshot: PricingSnapshot = { ...ratio, models: buildPricingModels(payload) };
                 cachedSnapshot = snapshot;
+                cachedUserId = currentUserId;
                 cachedAt = Date.now();
                 return snapshot;
-            } catch {
-                // 换下一个候选地址/鉴权方式；全部失败时由调用方兜底为 1。
+            } catch (err) {
+                // 15 分钟 access token 刚好过期时静默续期一次再重试，避免退回匿名默认价。
+                if (attempt.isSessionToken && !refreshedOnce && err instanceof PricingHttpError && err.status === 401) {
+                    refreshedOnce = true;
+                    try {
+                        const freshToken = await refreshAccessToken();
+                        if (freshToken) {
+                            const payload = await requestPricing(attempt.url, freshToken);
+                            const ratio = pickGroupRatio(payload);
+                            if (ratio) {
+                                const snapshot: PricingSnapshot = { ...ratio, models: buildPricingModels(payload) };
+                                cachedSnapshot = snapshot;
+                                cachedUserId = currentUserId;
+                                cachedAt = Date.now();
+                                return snapshot;
+                            }
+                        }
+                    } catch {
+                        // 续期或重试失败时继续走后续兜底候选。
+                    }
+                }
             }
         }
         return null;
     })();
 
     inflight = task.finally(() => {
-        inflight = null;
+        if (inflight === task) {
+            inflight = null;
+            inflightUserId = null;
+        }
     });
+    inflightUserId = currentUserId;
     return inflight;
 }
 
 /** 切换账号或后台改了倍率/价格后需要重取。 */
 export function invalidatePricingCache() {
     cachedSnapshot = null;
+    cachedUserId = null;
     cachedAt = 0;
     inflight = null;
+    inflightUserId = null;
 }

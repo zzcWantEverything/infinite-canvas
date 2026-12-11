@@ -174,10 +174,10 @@ export function CanvasAutoMentionBar({
                             }`}
                         >
                             {hasDuplicates
-                                ? "请先在下方重名提示中点选对应素材，确认后将自动连线并替换为引用标签"
+                                ? "请先在下方重名提示中点选对应素材，确认后将自动连线并在原文字旁附加引用"
                                 : newConnectionCount > 0
-                                  ? `确认后将自动连线 ${newConnectionCount} 个新素材并替换提示词中的 @名称`
-                                  : "所需素材均已连线，确认后直接替换为对应引用标签"}
+                                  ? `确认后将自动连线 ${newConnectionCount} 个新素材，并在原文字旁附加图片/视频引用`
+                                  : "所需素材均已连线，确认后将在原文字旁附加对应引用"}
                         </div>
                     </div>
                 </div>

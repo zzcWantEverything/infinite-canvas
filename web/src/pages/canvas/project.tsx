@@ -44,6 +44,7 @@ import { CanvasNode } from "@/components/canvas/canvas-node";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
 import { CanvasGroupBatchGenerateModal, type GroupBatchGeneratePayload } from "@/components/canvas/canvas-group-batch-generate-modal";
+import { CanvasGroupBatchRenameModal, type GroupBatchRenamePayload } from "@/components/canvas/canvas-group-batch-rename-modal";
 import { CanvasStoryboardImportModal, type StoryboardImportConfirmPayload } from "@/components/canvas/canvas-storyboard-import-modal";
 import { buildStoryboardImportBatch } from "@/lib/canvas/storyboard-markdown";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
@@ -409,9 +410,11 @@ function InfiniteCanvasPage() {
     const [pluginManagerOpen, setPluginManagerOpen] = useState(false);
     const [storyboardImportOpen, setStoryboardImportOpen] = useState(false);
     const [batchGenerateGroupId, setBatchGenerateGroupId] = useState<string | null>(null);
+    const [batchRenameGroupId, setBatchRenameGroupId] = useState<string | null>(null);
     const batchSubmitCancelRef = useRef(false);
     const batchSubmitRunningRef = useRef(false);
     const [batchSubmitProgress, setBatchSubmitProgress] = useState<{
+        kind: "video" | "image";
         groupTitle: string;
         total: number;
         done: number;
@@ -1292,6 +1295,7 @@ function InfiniteCanvasPage() {
     const angleNode = angleNodeId ? nodeById.get(angleNodeId) || null : null;
     const contextMenuNode = contextMenu?.type === "node" ? nodeById.get(contextMenu.nodeId) || null : null;
     const batchGenerateGroup = batchGenerateGroupId ? nodeById.get(batchGenerateGroupId) || null : null;
+    const batchRenameGroup = batchRenameGroupId ? nodeById.get(batchRenameGroupId) || null : null;
     const toolbarGroupVideoCount = useMemo(() => {
         if (toolbarNode?.type !== CanvasNodeType.Group) return 0;
         let count = 0;
@@ -1300,11 +1304,43 @@ function InfiniteCanvasPage() {
         }
         return count;
     }, [nodes, toolbarNode]);
+    const toolbarGroupImageCount = useMemo(() => {
+        if (toolbarNode?.type !== CanvasNodeType.Group) return 0;
+        let count = 0;
+        for (const item of nodes) {
+            if (item.type === CanvasNodeType.Image && item.metadata?.groupId === toolbarNode.id) count += 1;
+        }
+        return count;
+    }, [nodes, toolbarNode]);
+    const toolbarGroupMemberCount = useMemo(() => {
+        if (toolbarNode?.type !== CanvasNodeType.Group) return 0;
+        let count = 0;
+        for (const item of nodes) {
+            if (item.type !== CanvasNodeType.Group && item.metadata?.groupId === toolbarNode.id) count += 1;
+        }
+        return count;
+    }, [nodes, toolbarNode]);
     const contextMenuGroupVideoCount = useMemo(() => {
         if (contextMenuNode?.type !== CanvasNodeType.Group) return 0;
         let count = 0;
         for (const item of nodes) {
             if (item.type === CanvasNodeType.Video && item.metadata?.groupId === contextMenuNode.id) count += 1;
+        }
+        return count;
+    }, [contextMenuNode, nodes]);
+    const contextMenuGroupImageCount = useMemo(() => {
+        if (contextMenuNode?.type !== CanvasNodeType.Group) return 0;
+        let count = 0;
+        for (const item of nodes) {
+            if (item.type === CanvasNodeType.Image && item.metadata?.groupId === contextMenuNode.id) count += 1;
+        }
+        return count;
+    }, [contextMenuNode, nodes]);
+    const contextMenuGroupMemberCount = useMemo(() => {
+        if (contextMenuNode?.type !== CanvasNodeType.Group) return 0;
+        let count = 0;
+        for (const item of nodes) {
+            if (item.type !== CanvasNodeType.Group && item.metadata?.groupId === contextMenuNode.id) count += 1;
         }
         return count;
     }, [contextMenuNode, nodes]);
@@ -1498,6 +1534,7 @@ function InfiniteCanvasPage() {
             setDialogNodeId((current) => (current && allIds.has(current) ? null : current));
             setInfoNodeId((current) => (current && allIds.has(current) ? null : current));
             setRenamingNodeId((current) => (current && allIds.has(current) ? null : current));
+            setBatchRenameGroupId((current) => (current && allIds.has(current) ? null : current));
             setCropNodeId((current) => (current && allIds.has(current) ? null : current));
             setMaskEditNodeId((current) => (current && allIds.has(current) ? null : current));
             setAngleNodeId((current) => (current && allIds.has(current) ? null : current));
@@ -2624,6 +2661,34 @@ function InfiniteCanvasPage() {
     const handleNodeTitleChange = useCallback((nodeId: string, title: string) => {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, title } : node)));
     }, []);
+
+    const handleBatchRenameGroup = useCallback(
+        (payload: GroupBatchRenamePayload) => {
+            const entries = Object.entries(payload.titlesByNodeId);
+            if (!entries.length) {
+                setBatchRenameGroupId(null);
+                return;
+            }
+            const titleMap = new Map(entries);
+            let updatedCount = 0;
+            const prevNodes = nodesRef.current;
+            const nextNodes = prevNodes.map((node) => {
+                const nextTitle = titleMap.get(node.id);
+                if (nextTitle === undefined || nextTitle === node.title) return node;
+                updatedCount += 1;
+                return { ...node, title: nextTitle };
+            });
+            setBatchRenameGroupId(null);
+            if (updatedCount > 0) {
+                nodesRef.current = nextNodes;
+                setNodes(nextNodes);
+                message.success(`已批量重命名 ${updatedCount} 个组内节点`);
+            } else {
+                message.info("节点名称均未发生变化");
+            }
+        },
+        [message],
+    );
 
     const toggleBatchExpanded = useCallback((nodeId: string) => {
         setExpandedBatchNodeIds((current) => {
@@ -3810,9 +3875,373 @@ function InfiniteCanvasPage() {
         async (payload: GroupBatchGeneratePayload) => {
             setBatchGenerateGroupId(null);
             if (batchSubmitRunningRef.current) {
-                message.warning("当前已有批量提交任务在进行中，请等待完成或先点击停止剩余提交");
+                message.warning("当前已有批量生成任务在进行中，请等待完成或先点击停止剩余");
                 return;
             }
+
+            if (payload.kind === "image") {
+                const overrideConfig = {
+                    ...effectiveConfig,
+                    model: payload.model || effectiveConfig.model,
+                    imageModel: payload.model || effectiveConfig.imageModel,
+                    quality: payload.quality,
+                    size: payload.size,
+                    background: payload.background,
+                    count: payload.count,
+                };
+                const probeConfig = buildGenerationConfig(overrideConfig, undefined, "image");
+                if (!isAiConfigReady(probeConfig, probeConfig.model)) {
+                    openConfigDialog(true);
+                    return;
+                }
+
+                const liveNodes = nodesRef.current;
+                const groupNode = liveNodes.find((item) => item.id === payload.groupId);
+                const groupTitle = groupNode?.title?.trim() || "当前分组";
+                const liveTargetIds: string[] = [];
+                for (const id of payload.targetNodeIds) {
+                    const candidate = liveNodes.find((item) => item.id === id);
+                    if (!candidate || candidate.type !== CanvasNodeType.Image) continue;
+                    if (!(candidate.metadata?.prompt || "").trim()) continue;
+                    if (
+                        candidate.metadata?.status === NODE_STATUS_LOADING ||
+                        candidate.metadata?.status === NODE_STATUS_PENDING ||
+                        hasResumableImageTask(candidate)
+                    ) {
+                        continue;
+                    }
+                    liveTargetIds.push(id);
+                }
+
+                if (!liveTargetIds.length) {
+                    message.info("当前组内没有待生成的图片节点");
+                    return;
+                }
+
+                const perNodeCount = getGenerationCount(payload.count);
+                const BATCH_IMAGE_CONCURRENCY = 3;
+
+                batchSubmitRunningRef.current = true;
+                batchSubmitCancelRef.current = false;
+                setBatchSubmitProgress({
+                    kind: "image",
+                    groupTitle,
+                    total: liveTargetIds.length,
+                    done: 0,
+                    submitted: 0,
+                    failed: 0,
+                });
+
+                let nextIndex = 0;
+                let doneCount = 0;
+                let succeededCount = 0;
+                let failedCount = 0;
+                let firstError = "";
+                let stoppedByQuota = false;
+                let stoppedByUser = false;
+
+                const publishProgress = () => {
+                    setBatchSubmitProgress({
+                        kind: "image",
+                        groupTitle,
+                        total: liveTargetIds.length,
+                        done: doneCount,
+                        submitted: succeededCount,
+                        failed: failedCount,
+                    });
+                };
+
+                const runWorker = async (workerIdx: number) => {
+                    if (workerIdx > 0) {
+                        await new Promise<void>((resolve) => window.setTimeout(resolve, workerIdx * 250));
+                    }
+                    while (true) {
+                        if (batchSubmitCancelRef.current) {
+                            if (!stoppedByQuota) stoppedByUser = true;
+                            return;
+                        }
+                        const currentIndex = nextIndex;
+                        if (currentIndex >= liveTargetIds.length) return;
+                        nextIndex += 1;
+
+                        const nodeId = liveTargetIds[currentIndex];
+                        const sourceNode = nodesRef.current.find((item) => item.id === nodeId);
+                        if (!sourceNode || sourceNode.type !== CanvasNodeType.Image) {
+                            doneCount += 1;
+                            publishProgress();
+                            continue;
+                        }
+                        const rawPrompt = (sourceNode.metadata?.prompt || "").trim();
+                        if (!rawPrompt) {
+                            doneCount += 1;
+                            publishProgress();
+                            continue;
+                        }
+
+                        const imageIds = Array.from({ length: perNodeCount }, () => nanoid());
+                        const controller = startGenerationRequest(nodeId, nodeId, nodeId);
+
+                        try {
+                            const generationContext = await hydrateNodeGenerationContext(
+                                buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, rawPrompt),
+                            );
+                            if (controller.signal.aborted) {
+                                finishGenerationRequest(nodeId, controller);
+                                doneCount += 1;
+                                publishProgress();
+                                continue;
+                            }
+                            const effectivePrompt = generationContext.prompt.trim();
+                            const referenceImages = generationContext.referenceImages;
+                            const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
+                            const updatedSource = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                            const generationConfig = {
+                                ...buildGenerationConfig(overrideConfig, updatedSource, "image"),
+                                model: probeConfig.model,
+                                imageModel: probeConfig.model,
+                                quality: payload.quality,
+                                size: payload.size,
+                                background: payload.background,
+                                count: String(perNodeCount),
+                            };
+                            const generationMetadata = buildImageGenerationMetadata(
+                                generationType,
+                                generationConfig,
+                                perNodeCount,
+                                referenceImages,
+                            );
+
+                            const patchToLoading = (node: CanvasNodeData): CanvasNodeData => {
+                                if (node.id !== nodeId) return node;
+                                return {
+                                    ...node,
+                                    metadata: {
+                                        ...node.metadata,
+                                        ...generationMetadata,
+                                        status: NODE_STATUS_LOADING,
+                                        content: undefined,
+                                        storageKey: undefined,
+                                        primaryImageId: undefined,
+                                        imageTaskId: undefined,
+                                        errorDetails: undefined,
+                                        images: imageIds.map((id) => ({
+                                            id,
+                                            status: NODE_STATUS_LOADING,
+                                            content: "",
+                                            naturalWidth: 0,
+                                            naturalHeight: 0,
+                                            bytes: 0,
+                                            mimeType: "",
+                                        })),
+                                    },
+                                };
+                            };
+                            nodesRef.current = nodesRef.current.map(patchToLoading);
+                            setNodes((prev) => prev.map(patchToLoading));
+
+                            let nodeHasSuccess = false;
+                            let nodeFirstError = "";
+
+                            await Promise.all(
+                                imageIds.map(async (imageId) => {
+                                    try {
+                                        const onTaskCreated = (taskId: string) => {
+                                            forceCloudPushRef.current = true;
+                                            setNodes((prev) =>
+                                                prev.map((node) =>
+                                                    node.id === nodeId
+                                                        ? {
+                                                              ...node,
+                                                              metadata: {
+                                                                  ...node.metadata,
+                                                                  images: node.metadata?.images?.map((item) =>
+                                                                      item.id === imageId ? { ...item, taskId } : item,
+                                                                  ),
+                                                              },
+                                                          }
+                                                        : node,
+                                                ),
+                                            );
+                                        };
+                                        const image = referenceImages.length
+                                            ? await requestEdit(
+                                                  { ...generationConfig, count: "1" },
+                                                  effectivePrompt,
+                                                  referenceImages,
+                                                  { signal: controller.signal, onTaskCreated },
+                                              ).then((items) => items[0])
+                                            : await requestGeneration(
+                                                  { ...generationConfig, count: "1" },
+                                                  effectivePrompt,
+                                                  { signal: controller.signal, onTaskCreated },
+                                              ).then((items) => items[0]);
+                                        const uploaded = await uploadImage(image.dataUrl, { signal: controller.signal });
+                                        const imageSizeSpec = nodeSizeByWidth(uploaded.width, uploaded.height);
+                                        const item: CanvasNodeImage = {
+                                            id: imageId,
+                                            status: NODE_STATUS_SUCCESS,
+                                            content: uploaded.url,
+                                            storageKey: uploaded.storageKey,
+                                            naturalWidth: uploaded.width,
+                                            naturalHeight: uploaded.height,
+                                            bytes: uploaded.bytes,
+                                            mimeType: uploaded.mimeType,
+                                        };
+                                        setNodes((prev) =>
+                                            prev.map((node) => {
+                                                if (node.id !== nodeId) return node;
+                                                const images =
+                                                    node.metadata?.images?.map((img) => (img.id === imageId ? item : img)) || [];
+                                                if (node.metadata?.primaryImageId) {
+                                                    return { ...node, metadata: { ...node.metadata, images } };
+                                                }
+                                                const center = {
+                                                    x: node.position.x + node.width / 2,
+                                                    y: node.position.y + node.height / 2,
+                                                };
+                                                return {
+                                                    ...node,
+                                                    position: {
+                                                        x: center.x - imageSizeSpec.width / 2,
+                                                        y: center.y - imageSizeSpec.height / 2,
+                                                    },
+                                                    ...imageSizeSpec,
+                                                    metadata: {
+                                                        ...node.metadata,
+                                                        content: item.content,
+                                                        storageKey: item.storageKey,
+                                                        naturalWidth: item.naturalWidth,
+                                                        naturalHeight: item.naturalHeight,
+                                                        bytes: item.bytes,
+                                                        mimeType: item.mimeType,
+                                                        images,
+                                                        primaryImageId: imageId,
+                                                    },
+                                                };
+                                            }),
+                                        );
+                                        nodeHasSuccess = true;
+                                    } catch (imgError) {
+                                        if (isGenerationCanceled(imgError)) return;
+                                        const errorDetails =
+                                            imgError instanceof Error
+                                                ? imgError.message
+                                                : t("canvas.projectPage.generationFailed");
+                                        if (!nodeFirstError) nodeFirstError = errorDetails;
+                                        setNodes((prev) =>
+                                            prev.map((node) =>
+                                                node.id === nodeId
+                                                    ? {
+                                                          ...node,
+                                                          metadata: {
+                                                              ...node.metadata,
+                                                              images: node.metadata?.images?.map((img) =>
+                                                                  img.id === imageId
+                                                                      ? {
+                                                                            ...img,
+                                                                            status: NODE_STATUS_ERROR,
+                                                                            errorDetails,
+                                                                            taskId: undefined,
+                                                                        }
+                                                                      : img,
+                                                              ),
+                                                          },
+                                                      }
+                                                    : node,
+                                            ),
+                                        );
+                                    }
+                                }),
+                            );
+
+                            if (!controller.signal.aborted) {
+                                setNodes((prev) =>
+                                    prev.map((node) =>
+                                        node.id === nodeId
+                                            ? {
+                                                  ...node,
+                                                  metadata: {
+                                                      ...node.metadata,
+                                                      status: nodeHasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
+                                                      errorDetails: nodeHasSuccess
+                                                          ? undefined
+                                                          : nodeFirstError || t("canvas.projectPage.allFailed"),
+                                                  },
+                                              }
+                                            : node,
+                                    ),
+                                );
+                                if (nodeHasSuccess) {
+                                    succeededCount += 1;
+                                } else {
+                                    failedCount += 1;
+                                    if (!firstError && nodeFirstError) firstError = nodeFirstError;
+                                    if (nodeFirstError && isQuotaExhaustedMessage(nodeFirstError)) {
+                                        stoppedByQuota = true;
+                                        batchSubmitCancelRef.current = true;
+                                    }
+                                }
+                            }
+                        } catch (nodeError) {
+                            if (!isGenerationCanceled(nodeError)) {
+                                failedCount += 1;
+                                const errorDetails =
+                                    nodeError instanceof Error
+                                        ? nodeError.message
+                                        : t("canvas.projectPage.generationFailed");
+                                if (!firstError) firstError = errorDetails;
+                                setNodes((prev) =>
+                                    prev.map((item) =>
+                                        item.id === nodeId
+                                            ? {
+                                                  ...item,
+                                                  metadata: {
+                                                      ...item.metadata,
+                                                      status: NODE_STATUS_ERROR,
+                                                      errorDetails,
+                                                      imageTaskId: undefined,
+                                                  },
+                                              }
+                                            : item,
+                                    ),
+                                );
+                                if (isQuotaExhaustedMessage(errorDetails)) {
+                                    stoppedByQuota = true;
+                                    batchSubmitCancelRef.current = true;
+                                }
+                            }
+                        } finally {
+                            finishGenerationRequest(nodeId, controller);
+                            doneCount += 1;
+                            publishProgress();
+                        }
+                    }
+                };
+
+                try {
+                    const workerCount = Math.min(BATCH_IMAGE_CONCURRENCY, liveTargetIds.length);
+                    await Promise.all(Array.from({ length: workerCount }, (_, idx) => runWorker(idx)));
+                } finally {
+                    batchSubmitRunningRef.current = false;
+                    setBatchSubmitProgress(null);
+                }
+
+                if (stoppedByQuota) {
+                    message.warning(
+                        `余额不足，已自动停止剩余图片的生成（已成功 ${succeededCount} 张，失败 ${failedCount} 张）`,
+                    );
+                } else if (stoppedByUser) {
+                    message.info(`已停止后续生成：已成功 ${succeededCount} 张图片（未开始节点保持待生成状态）`);
+                } else if (failedCount === 0) {
+                    message.success(`组内 ${succeededCount} 张图片已全部生成完成`);
+                } else {
+                    message.warning(
+                        `批量生图完成：成功 ${succeededCount} 张，失败 ${failedCount} 张${firstError ? `（${firstError}）` : ""}`,
+                    );
+                }
+                return;
+            }
+
             const overrideConfig = {
                 ...effectiveConfig,
                 model: payload.model || effectiveConfig.model,
@@ -3863,6 +4292,7 @@ function InfiniteCanvasPage() {
             batchSubmitRunningRef.current = true;
             batchSubmitCancelRef.current = false;
             setBatchSubmitProgress({
+                kind: "video",
                 groupTitle,
                 total: liveTargetIds.length,
                 done: 0,
@@ -3899,6 +4329,7 @@ function InfiniteCanvasPage() {
                     const sourceNode = nodesRef.current.find((item) => item.id === nodeId);
                     if (!sourceNode || sourceNode.type !== CanvasNodeType.Video) {
                         setBatchSubmitProgress({
+                            kind: "video",
                             groupTitle,
                             total: liveTargetIds.length,
                             done: index + 1,
@@ -3910,6 +4341,7 @@ function InfiniteCanvasPage() {
                     const rawPrompt = (sourceNode.metadata?.prompt || "").trim();
                     if (!rawPrompt) {
                         setBatchSubmitProgress({
+                            kind: "video",
                             groupTitle,
                             total: liveTargetIds.length,
                             done: index + 1,
@@ -4128,6 +4560,7 @@ function InfiniteCanvasPage() {
                         if (isQuotaExhaustedMessage(errorDetails)) {
                             stoppedByQuota = true;
                             setBatchSubmitProgress({
+                                kind: "video",
                                 groupTitle,
                                 total: liveTargetIds.length,
                                 done: index + 1,
@@ -4139,6 +4572,7 @@ function InfiniteCanvasPage() {
                     }
 
                     setBatchSubmitProgress({
+                        kind: "video",
                         groupTitle,
                         total: liveTargetIds.length,
                         done: index + 1,
@@ -4787,7 +5221,10 @@ function InfiniteCanvasPage() {
                     onDelete={(node) => deleteNodes(new Set([node.id]))}
                     onUngroup={(node) => ungroupSelection(new Set([node.id]))}
                     groupVideoCount={toolbarGroupVideoCount}
+                    groupImageCount={toolbarGroupImageCount}
+                    groupMemberCount={toolbarGroupMemberCount}
                     onBatchGenerateGroup={(node) => setBatchGenerateGroupId(node.id)}
+                    onBatchRenameGroup={(node) => setBatchRenameGroupId(node.id)}
                 />
 
                 {hasMultipleSelectedNodes && !selectionBox ? (
@@ -4819,7 +5256,7 @@ function InfiniteCanvasPage() {
                         >
                             <LoaderCircle className="size-3.5 shrink-0 animate-spin text-amber-500" />
                             <span className="max-w-[200px] truncate font-medium">
-                                正在逐个提交「{batchSubmitProgress.groupTitle}」
+                                {batchSubmitProgress.kind === "image" ? "正在批量生图" : "正在逐个提交"}「{batchSubmitProgress.groupTitle}」
                             </span>
                             <span className="tabular-nums opacity-80">
                                 {batchSubmitProgress.done} / {batchSubmitProgress.total}
@@ -4880,7 +5317,15 @@ function InfiniteCanvasPage() {
                         canCaptureVideoFrame={contextMenuNode?.type === CanvasNodeType.Video && Boolean(contextMenuNode.metadata?.content)}
                         canGroup={contextMenu.type === "node" && canGroupSelection}
                         canUngroup={contextMenu.type === "node" && canUngroupSelection}
-                        canBatchGenerateGroup={contextMenu.type === "node" && contextMenuGroupVideoCount > 0}
+                        canBatchGenerateGroup={contextMenu.type === "node" && (contextMenuGroupVideoCount > 0 || contextMenuGroupImageCount > 0)}
+                        batchGenerateGroupLabel={
+                            contextMenuGroupImageCount > 0 && contextMenuGroupVideoCount > 0
+                                ? t("canvas.nodeToolbar.batchGenerateGroupMediaTitle")
+                                : contextMenuGroupImageCount > 0
+                                  ? t("canvas.nodeToolbar.batchGenerateGroupImagesTitle")
+                                  : t("canvas.nodeToolbar.batchGenerateGroupTitle")
+                        }
+                        canBatchRenameGroup={contextMenu.type === "node" && contextMenuGroupMemberCount > 0}
                         onClose={() => setContextMenu(null)}
                         onCaptureVideoFrame={(position) => {
                             if (contextMenu.type !== "node") return;
@@ -4900,6 +5345,11 @@ function InfiniteCanvasPage() {
                         onBatchGenerateGroup={() => {
                             if (contextMenu.type !== "node") return;
                             setBatchGenerateGroupId(contextMenu.nodeId);
+                            setContextMenu(null);
+                        }}
+                        onBatchRenameGroup={() => {
+                            if (contextMenu.type !== "node") return;
+                            setBatchRenameGroupId(contextMenu.nodeId);
                             setContextMenu(null);
                         }}
                         onDelete={() => {
@@ -4932,6 +5382,13 @@ function InfiniteCanvasPage() {
                     effectiveConfig={effectiveConfig}
                     onClose={() => setBatchGenerateGroupId(null)}
                     onConfirm={(payload) => void handleBatchGenerateGroup(payload)}
+                />
+                <CanvasGroupBatchRenameModal
+                    open={Boolean(batchRenameGroup)}
+                    group={batchRenameGroup}
+                    nodes={nodes}
+                    onClose={() => setBatchRenameGroupId(null)}
+                    onConfirm={handleBatchRenameGroup}
                 />
 
                 {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={(crop) => void cropImageNode(cropNode!, crop)} /> : null}

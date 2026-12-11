@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Slider } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -69,6 +69,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     // 表达式算不出来（引用了面板不知道的用量）时才回退内置价格表。
     // 目录只带能力不带金额时不能估出 0 元，宁可显示「-」。
     const [pricingSnapshot, setPricingSnapshot] = useState<PricingSnapshot | null>(null);
+    const currentUserId = useUserStore((state) => state.session?.user?.id ?? null);
     useEffect(() => {
         if (!capability) return;
         let alive = true;
@@ -80,7 +81,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         return () => {
             alive = false;
         };
-    }, [capability, config.baseUrl, config.apiKey]);
+    }, [capability, config.baseUrl, config.apiKey, currentUserId]);
 
     const serverPrice = useMemo(() => {
         const entry = pricingSnapshot?.models.get(modelName);
@@ -102,15 +103,17 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         else applySize(nextResolution, selectedRatio);
     };
 
-    // 切到「分档价差大」的模型时先落到它最低的一档：这样模型下拉里报的单价和这个面板
-    // 算出的实价是同一个档位（之前下拉按最低档、面板按 720P，30 秒能差 4 元）。
-    // 只在模型变化时纠正一次，之后用户点哪档就按哪档。
+    // 切到任意模型（或首次打开且目录刚加载就绪）时，默认落到该模型最低清晰度档位，
+    // 确保下拉里展示的最低档单价与面板实价一致；同一模型下只自动落一次，不覆盖用户手动切换。
+    const appliedDefaultModelRef = useRef<string>("");
+    const defaultRes = videoModelDefaultResolution(modelName);
     useEffect(() => {
-        const preferred = videoModelDefaultResolution(modelName);
-        if (!preferred || parseVideoResolution(config.vquality) === preferred) return;
-        selectResolution(preferred);
+        if (!modelName || !defaultRes || appliedDefaultModelRef.current === modelName) return;
+        appliedDefaultModelRef.current = modelName;
+        if (parseVideoResolution(config.vquality) === defaultRes) return;
+        selectResolution(defaultRes);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [modelName]);
+    }, [modelName, defaultRes]);
 
     const isWide = layout === "wide";
     const qualityGroup = (

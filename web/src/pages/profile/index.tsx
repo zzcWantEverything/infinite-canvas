@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { App, Button, Input, Segmented, Tooltip } from "antd";
+import { App, Button, Input, Tooltip } from "antd";
 import { Activity, Copy, ExternalLink, KeyRound, Ticket, WalletCards } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 
@@ -83,127 +83,146 @@ export default function ProfilePage() {
     };
 
     return (
-        <div
-            className={`mx-auto h-full space-y-5 overflow-y-auto px-4 py-8 transition-[max-width] duration-200 ${
-                activeTab === "api" ? "max-w-4xl" : "max-w-2xl"
-            }`}
-        >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <h1 className="text-xl font-semibold text-stone-900 dark:text-stone-100">个人中心</h1>
-                <Segmented
-                    value={activeTab}
-                    onChange={(val) => handleTabChange(String(val))}
-                    options={[
-                        {
-                            value: "wallet",
-                            label: (
-                                <span className="inline-flex items-center gap-1.5 px-1">
-                                    <WalletCards className="size-3.5" />
-                                    钱包
-                                </span>
-                            ),
-                        },
-                        {
-                            value: "api",
-                            label: (
-                                <span className="inline-flex items-center gap-1.5 px-1">
-                                    <KeyRound className="size-3.5" />
-                                    视频 API
-                                </span>
-                            ),
-                        },
-                    ]}
-                />
-            </div>
-
-            {activeTab === "api" ? (
-                <VideoApiPanel baseUrl={session?.baseUrl ?? ""} token={token} />
-            ) : (
-                <>
-                    {/* 余额统计 */}
-                    <div className="grid grid-cols-2 divide-x divide-stone-200 rounded-xl border border-stone-200 bg-white dark:divide-stone-700 dark:border-stone-700 dark:bg-stone-900">
-                        {[
-                            { label: "当前余额", value: formatQuotaYuan(user?.quota ?? 0), sub: "剩余配额", icon: <WalletCards className="size-4 text-emerald-500" /> },
-                            { label: "API 请求", value: (user?.request_count ?? 0).toLocaleString(), sub: "总请求数", icon: <Activity className="size-4 text-violet-500" /> },
-                        ].map((item) => (
-                            <div key={item.label} className="flex flex-col gap-1 px-4 py-4">
-                                <div className="flex items-center gap-1.5 text-xs text-stone-500 dark:text-stone-400">
-                                    {item.icon}
-                                    {item.label}
-                                </div>
-                                <div className="font-mono text-xl font-bold text-stone-900 dark:text-stone-100">{item.value}</div>
-                                <div className="text-xs text-stone-400 dark:text-stone-500">{item.sub}</div>
-                            </div>
-                        ))}
+        <div className="h-full w-full overflow-y-auto bg-[#FAFAFA] dark:bg-stone-950">
+            <div
+                className={`mx-auto space-y-6 px-5 py-8 transition-[max-width] duration-200 sm:px-8 lg:px-10 ${
+                    activeTab === "api" ? "max-w-[1440px]" : "max-w-3xl"
+                }`}
+            >
+                <div className="flex flex-wrap items-end justify-between gap-4">
+                    <div>
+                        <h1 className="m-0 text-[22px] font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+                            个人中心
+                        </h1>
+                        <p className="mt-1 mb-0 text-xs text-stone-500 dark:text-stone-400">
+                            {activeTab === "api"
+                                ? "管理视频开放 API 密钥、查看统一模型 ID 与实时单价"
+                                : "查看当前钱包余额、兑换码充值与消费明细"}
+                        </p>
                     </div>
 
-                    {/* 兑换码 */}
-                    <div className="rounded-xl border border-stone-200 bg-white p-5 dark:border-stone-700 dark:bg-stone-900">
-                        <div className="mb-3 flex items-center justify-between gap-3">
-                            <div className="text-sm font-medium text-stone-700 dark:text-stone-300">🎫 有兑换码吗？</div>
-                            <a
-                                href="https://wzyp.cn/shop/TBVMF39E"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-800 transition hover:border-stone-400 hover:bg-stone-100 dark:border-stone-600 dark:text-stone-100 dark:hover:border-stone-500 dark:hover:bg-stone-800"
-                            >
-                                <Ticket className="size-4" />
-                                点此获取兑换码
-                                <ExternalLink className="size-4 opacity-70" />
-                            </a>
-                        </div>
-                        <div className="flex gap-2">
-                            <Input
-                                value={redeemInput}
-                                onChange={(e) => setRedeemInput(e.target.value)}
-                                placeholder="输入您的兑换码"
-                                onPressEnter={handleRedeem}
-                                allowClear
-                            />
-                            <Button type="primary" loading={redeeming} onClick={handleRedeem}>
-                                兑换额度
-                            </Button>
-                        </div>
+                    <div
+                        role="tablist"
+                        aria-label="个人中心切换"
+                        className="inline-flex items-center rounded-xl border border-stone-200/90 bg-white p-1 shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-stone-800 dark:bg-stone-900"
+                    >
+                        {(
+                            [
+                                { value: "wallet", label: "钱包", icon: WalletCards },
+                                { value: "api", label: "视频 API", icon: KeyRound },
+                            ] as const
+                        ).map(({ value, label, icon: Icon }) => {
+                            const selected = activeTab === value;
+                            return (
+                                <button
+                                    key={value}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={selected}
+                                    onClick={() => handleTabChange(value)}
+                                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
+                                        selected
+                                            ? "bg-stone-900 text-white shadow-xs dark:bg-stone-100 dark:text-stone-900"
+                                            : "text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100"
+                                    }`}
+                                >
+                                    <Icon className="size-3.5" />
+                                    {label}
+                                </button>
+                            );
+                        })}
                     </div>
+                </div>
 
-                    {/* 余额明细：充值、模型扣费、失败退款 */}
-                    <UsageLedger baseUrl={session?.baseUrl ?? ""} token={token} />
-
-                    {/* 推荐计划（暂时下线，见 SHOW_AFFILIATE_PROGRAM） */}
-                    {SHOW_AFFILIATE_PROGRAM && (
-                        <div className="rounded-xl border border-stone-200 bg-white p-5 dark:border-stone-700 dark:bg-stone-900">
-                            <div className="mb-1 text-sm font-medium text-stone-700 dark:text-stone-300">🔗 推荐计划</div>
-                            <div className="mb-3 text-xs text-stone-500 dark:text-stone-400">
-                                用户通过您的推荐链接注册后，您即可获得奖励。
-                            </div>
-
-                            <div className="mb-4 grid grid-cols-3 gap-3">
-                                {[
-                                    { label: "待确认", value: formatQuotaYuan(user?.aff_quota ?? 0) },
-                                    { label: "总收入", value: formatQuotaYuan(user?.aff_history_quota ?? 0) },
-                                    { label: "邀请", value: `${user?.aff_count ?? 0} 人` },
-                                ].map((item) => (
-                                    <div key={item.label} className="rounded-lg bg-stone-50 px-3 py-2 text-center dark:bg-stone-800">
-                                        <div className="text-xs text-stone-500 dark:text-stone-400">{item.label}</div>
-                                        <div className="mt-0.5 font-mono text-sm font-semibold text-stone-800 dark:text-stone-100">{item.value}</div>
+                {activeTab === "api" ? (
+                    <VideoApiPanel baseUrl={session?.baseUrl ?? ""} token={token} />
+                ) : (
+                    <>
+                        {/* 余额统计 */}
+                        <div className="grid grid-cols-2 divide-x divide-stone-200 rounded-2xl border border-stone-200/90 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.02)] dark:divide-stone-800 dark:border-stone-800 dark:bg-stone-900">
+                            {[
+                                { label: "当前余额", value: formatQuotaYuan(user?.quota ?? 0), sub: "剩余配额", icon: <WalletCards className="size-4 text-emerald-500" /> },
+                                { label: "API 请求", value: (user?.request_count ?? 0).toLocaleString(), sub: "总请求数", icon: <Activity className="size-4 text-violet-500" /> },
+                            ].map((item) => (
+                                <div key={item.label} className="flex flex-col gap-1 px-5 py-4">
+                                    <div className="flex items-center gap-1.5 text-xs text-stone-500 dark:text-stone-400">
+                                        {item.icon}
+                                        {item.label}
                                     </div>
-                                ))}
-                            </div>
-
-                            {affLink ? (
-                                <div className="flex gap-2">
-                                    <Input value={affLink} readOnly className="font-mono text-xs" />
-                                    <Tooltip title="复制推荐链接">
-                                        <Button icon={<Copy className="size-4" />} onClick={() => copyText(affLink)} />
-                                    </Tooltip>
+                                    <div className="font-mono text-xl font-bold tabular-nums text-stone-900 dark:text-stone-100">{item.value}</div>
+                                    <div className="text-xs text-stone-400 dark:text-stone-500">{item.sub}</div>
                                 </div>
-                            ) : (
-                                <div className="text-xs text-stone-400">加载推荐链接中…</div>
-                            )}
+                            ))}
                         </div>
-                    )}
-                </>
-            )}
+
+                        {/* 兑换码 */}
+                        <div className="rounded-2xl border border-stone-200/90 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.02)] dark:border-stone-800 dark:bg-stone-900">
+                            <div className="mb-3 flex items-center justify-between gap-3">
+                                <div className="text-sm font-medium text-stone-700 dark:text-stone-300">🎫 有兑换码吗？</div>
+                                <a
+                                    href="https://wzyp.cn/shop/TBVMF39E"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-800 transition hover:border-stone-400 hover:bg-stone-100 dark:border-stone-600 dark:text-stone-100 dark:hover:border-stone-500 dark:hover:bg-stone-800"
+                                >
+                                    <Ticket className="size-4" />
+                                    点此获取兑换码
+                                    <ExternalLink className="size-4 opacity-70" />
+                                </a>
+                            </div>
+                            <div className="flex gap-2">
+                                <Input
+                                    value={redeemInput}
+                                    onChange={(e) => setRedeemInput(e.target.value)}
+                                    placeholder="输入您的兑换码"
+                                    onPressEnter={handleRedeem}
+                                    allowClear
+                                />
+                                <Button type="primary" loading={redeeming} onClick={handleRedeem}>
+                                    兑换额度
+                                </Button>
+                            </div>
+                        </div>
+
+                        {/* 余额明细：充值、模型扣费、失败退款 */}
+                        <UsageLedger baseUrl={session?.baseUrl ?? ""} token={token} />
+
+                        {/* 推荐计划（暂时下线，见 SHOW_AFFILIATE_PROGRAM） */}
+                        {SHOW_AFFILIATE_PROGRAM && (
+                            <div className="rounded-2xl border border-stone-200/90 bg-white p-5 dark:border-stone-800 dark:bg-stone-900">
+                                <div className="mb-1 text-sm font-medium text-stone-700 dark:text-stone-300">🔗 推荐计划</div>
+                                <div className="mb-3 text-xs text-stone-500 dark:text-stone-400">
+                                    用户通过您的推荐链接注册后，您即可获得奖励。
+                                </div>
+
+                                <div className="mb-4 grid grid-cols-3 gap-3">
+                                    {[
+                                        { label: "待确认", value: formatQuotaYuan(user?.aff_quota ?? 0) },
+                                        { label: "总收入", value: formatQuotaYuan(user?.aff_history_quota ?? 0) },
+                                        { label: "邀请", value: `${user?.aff_count ?? 0} 人` },
+                                    ].map((item) => (
+                                        <div key={item.label} className="rounded-lg bg-stone-50 px-3 py-2 text-center dark:bg-stone-800">
+                                            <div className="text-xs text-stone-500 dark:text-stone-400">{item.label}</div>
+                                            <div className="mt-0.5 font-mono text-sm font-semibold text-stone-800 dark:text-stone-100">{item.value}</div>
+                                        </div>
+                                    ))}
+                                </div>
+
+                                {affLink ? (
+                                    <div className="flex gap-2">
+                                        <Input value={affLink} readOnly className="font-mono text-xs" />
+                                        <Tooltip title="复制推荐链接">
+                                            <Button icon={<Copy className="size-4" />} onClick={() => copyText(affLink)} />
+                                        </Tooltip>
+                                    </div>
+                                ) : (
+                                    <div className="text-xs text-stone-400">加载推荐链接中…</div>
+                                )}
+                            </div>
+                        )}
+                    </>
+                )}
+            </div>
         </div>
     );
 }

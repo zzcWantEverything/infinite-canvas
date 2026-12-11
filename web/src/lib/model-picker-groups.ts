@@ -22,6 +22,8 @@ export type ModelPickerOptionMeta = {
     variantDisplayName: string | null;
     /** 列表排序用的估算单价（按次单价，或按秒单价×5）；未知为 null。 */
     sortPrice?: number | null;
+    /** 计费方式（按次 / 按秒），用于视频下拉分组。 */
+    billingUnit?: "call" | "second" | null;
 };
 
 export type ModelPickerGroup = {
@@ -38,16 +40,63 @@ const DISPLAY_SEPARATOR = " · ";
 const DYNAMIC_PROMO_PATTERN = /^model-\d+$/;
 const PROMO_GROUP_LABEL = "特惠优选";
 const PROMO_GROUP_KEY = `override:${PROMO_GROUP_LABEL}`;
-const DAILY_PROMO_GROUP_LABEL = "今日特惠";
-// 置顶视频模型统一归入「特惠优选」并按列表顺序固定排在最顶部。
+// 同价时的优先展示顺序（主力容灾池排在同价排队线路之前，不覆盖价格升序）。
 const PINNED_TOP_VIDEO_MODELS = [
     "seedance-2.5-flash",
     "sd-2.5-flash-720-fixed",
+    "seedance-2.5-flash-fixed",
     "seedance-2.5-lite",
     "seedance_v2.5",
     "seedance-2.5-full",
     "seedance_v2.5_full",
+    "seedance-2.5-stable",
 ];
+
+type VideoGroupKey =
+    | "video:2.5:call"
+    | "video:2.5:second"
+    | "video:express"
+    | "video:2.0:call"
+    | "video:2.0:second"
+    | "video:other:call"
+    | "video:other:second";
+
+const VIDEO_GROUP_ORDER: ReadonlyArray<{ key: VideoGroupKey; label: string }> = [
+    { key: "video:express", label: "超快特惠官渠 · 4分钟出片" },
+    { key: "video:2.5:call", label: "Seedance 2.5 · 按次" },
+    { key: "video:2.5:second", label: "Seedance 2.5 · 按秒" },
+    { key: "video:2.0:call", label: "Seedance 2.0 · 按次" },
+    { key: "video:2.0:second", label: "Seedance 2.0 · 按秒" },
+    { key: "video:other:call", label: "其他模型 · 按次" },
+    { key: "video:other:second", label: "其他模型 · 按秒" },
+];
+
+function isExpressChannelModel(option: ModelPickerOptionMeta, displayName: string): boolean {
+    if (option.card?.key === "express-official") return true;
+    if (displayName.startsWith("超快特惠官渠") || displayName.startsWith("特快官渠")) return true;
+    return /-express$/i.test(option.name);
+}
+
+function videoVersionRank(name: string, displayName: string): number {
+    const series = videoVersionSeries(name, displayName);
+    if (series === "2.5") return 0;
+    if (series === "2.0") return 1;
+    return 2;
+}
+
+function videoVersionSeries(name: string, displayName: string): "2.5" | "2.0" | "other" {
+    const text = `${name} ${displayName}`;
+    if (/(?:seedance|sd)[\s_-]*2[._-]5/i.test(text)) return "2.5";
+    if (/(?:seedance|sd)[\s_-]*2[._-]0/i.test(text)) return "2.0";
+    return "other";
+}
+
+function videoBillingKind(option: ModelPickerOptionMeta, displayName: string): "call" | "second" {
+    if (option.billingUnit === "second") return "second";
+    if (option.billingUnit === "call") return "call";
+    if (/按秒|per[-_ ]?sec/i.test(`${option.name} ${displayName}`)) return "second";
+    return "call";
+}
 
 function bareOptionName(value: string) {
     const idx = value.indexOf("::");
@@ -94,13 +143,6 @@ function appendGroupItem(
     groups.set(key, { key, label, items: [item] });
 }
 
-function videoItemBucket(text: string): number {
-    if (text.includes("全模态旗舰")) return 0;
-    if (/(?:seedance|sd)\s*2\.5/i.test(text)) return 1;
-    if (/(?:seedance|sd)\s*2\.0/i.test(text)) return 2;
-    return 3;
-}
-
 function comparablePrice(price: number | null | undefined): number {
     return typeof price === "number" && Number.isFinite(price) ? price : Number.POSITIVE_INFINITY;
 }
@@ -118,13 +160,65 @@ export function splitModelDisplayName(displayName: string) {
 }
 
 /**
- * 按「variant_group 卡片 → 动态特惠归组 → 展示名前缀 → 自身」的优先级把下拉项归组。
- * 「特惠优选」统一合并并固定置顶；视频列表按「全模态旗舰 → 2.5 按价格升序 → 2.0 按价格升序 → 其他按价格升序」排序。
+ * 视频模式（sortVideoItems: true）：
+ *   严格按「Seedance 2.5 按次 → 2.5 按秒 → 2.0 按次 → 2.0 按秒 → 其他按次 → 其他按秒」分组，
+ *   组内严格按估算单价从低到高排序（同价时按主力模型偏好与原始顺序稳定兜底）。
+ *
+ * 其他模式（图片 / 对话等）：
+ *   沿用「variant_group 卡片 → 动态特惠归组 → 展示名前缀 → 自身」分组规则。
  */
 export function groupModelOptions(
     options: ModelPickerOptionMeta[],
     config?: { sortVideoItems?: boolean },
 ): ModelPickerGroup[] {
+    if (config?.sortVideoItems) {
+        const videoBuckets = new Map<VideoGroupKey, MutableModelPickerItem[]>();
+        for (const spec of VIDEO_GROUP_ORDER) {
+            videoBuckets.set(spec.key, []);
+        }
+        options.forEach((option, order) => {
+            const displayName = option.variantDisplayName ?? option.card?.displayName ?? option.name;
+            const express = isExpressChannelModel(option, displayName);
+            const series = videoVersionSeries(option.name, displayName);
+            const billing = videoBillingKind(option, displayName);
+            const key: VideoGroupKey = express ? "video:express" : `video:${series}:${billing}`;
+            const list = videoBuckets.get(key)!;
+            if (list.some((entry) => entry.value === option.value)) return;
+            const label = express ? (splitModelDisplayName(displayName)?.rest ?? displayName) : displayName;
+            list.push({
+                value: option.value,
+                label,
+                fullLabel: `${option.name} ${displayName}`,
+                sortPrice: option.sortPrice ?? null,
+                order,
+            });
+        });
+
+        const result: ModelPickerGroup[] = [];
+        for (const spec of VIDEO_GROUP_ORDER) {
+            const list = videoBuckets.get(spec.key);
+            if (!list || list.length === 0) continue;
+            list.sort((a, b) => {
+                if (spec.key === "video:express") {
+                    const verDiff = videoVersionRank(bareOptionName(a.value), a.fullLabel) - videoVersionRank(bareOptionName(b.value), b.fullLabel);
+                    if (verDiff !== 0) return verDiff;
+                }
+                const priceDiff = comparablePrice(a.sortPrice) - comparablePrice(b.sortPrice);
+                if (Number.isFinite(priceDiff) && priceDiff !== 0) return priceDiff;
+                const pinnedDiff = pinnedVideoOrder(a.value) - pinnedVideoOrder(b.value);
+                if (pinnedDiff !== 0) return pinnedDiff;
+                return a.order - b.order;
+            });
+            result.push({
+                key: spec.key,
+                label: spec.label,
+                header: true,
+                items: list.map(({ value, label }) => ({ value, label })),
+            });
+        }
+        return result;
+    }
+
     const groups = new Map<string, MutableModelPickerGroup>();
 
     options.forEach((option, order) => {
@@ -199,34 +293,13 @@ export function groupModelOptions(
         ordered.unshift(promoGroup);
     }
 
-    if (config?.sortVideoItems) {
-        const dailyPromoIndex = ordered.findIndex((group) => group.label.trim() === DAILY_PROMO_GROUP_LABEL);
-        const targetIndex = ordered[0]?.key === PROMO_GROUP_KEY || ordered[0]?.label === PROMO_GROUP_LABEL ? 1 : 0;
-        if (dailyPromoIndex > targetIndex) {
-            const [dailyGroup] = ordered.splice(dailyPromoIndex, 1);
-            ordered.splice(targetIndex, 0, dailyGroup);
-        }
-
-        for (const group of ordered) {
+    for (const group of ordered) {
+        if (group.key === PROMO_GROUP_KEY) {
             group.items.sort((a, b) => {
                 const pinnedDiff = pinnedVideoOrder(a.value) - pinnedVideoOrder(b.value);
                 if (pinnedDiff !== 0) return pinnedDiff;
-                const bucketDiff = videoItemBucket(a.fullLabel) - videoItemBucket(b.fullLabel);
-                if (bucketDiff !== 0) return bucketDiff;
-                const priceDiff = comparablePrice(a.sortPrice) - comparablePrice(b.sortPrice);
-                if (Number.isFinite(priceDiff) && priceDiff !== 0) return priceDiff;
                 return a.order - b.order;
             });
-        }
-    } else {
-        for (const group of ordered) {
-            if (group.key === PROMO_GROUP_KEY) {
-                group.items.sort((a, b) => {
-                    const pinnedDiff = pinnedVideoOrder(a.value) - pinnedVideoOrder(b.value);
-                    if (pinnedDiff !== 0) return pinnedDiff;
-                    return a.order - b.order;
-                });
-            }
         }
     }
 

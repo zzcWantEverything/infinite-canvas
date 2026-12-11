@@ -85,7 +85,10 @@ function catalogVideoCapability(variant: CatalogVariant): VideoModelCapability |
     // 协议决定提交到哪个上游，认不出来就没法发请求，交给内置表兜底。
     if (!protocol) return null;
 
-    const resolutions = (capability.fields.resolution?.enum ?? []).map(normalizeResolutionTier).filter((tier) => KNOWN_RESOLUTION_TIERS.includes(tier));
+    const resolutions = (capability.fields.resolution?.enum ?? [])
+        .map(normalizeResolutionTier)
+        .filter((tier) => KNOWN_RESOLUTION_TIERS.includes(tier))
+        .sort((a, b) => KNOWN_RESOLUTION_TIERS.indexOf(a) - KNOWN_RESOLUTION_TIERS.indexOf(b));
     const ratios = (capability.fields.ratio?.enum ?? []).filter((ratio) => KNOWN_RATIOS.includes(ratio));
     const secondsField = capability.fields.seconds;
     const seconds = secondsField
@@ -126,24 +129,21 @@ function builtinCapability(name: string) {
 /**
  * 进面板时默认落到哪一档分辨率。
  *
- * 动态从目录能力声明读取 default 分辨率；若按秒计费且提供多档分辨率但未显式指定
- * default，则默认落到最低档，保证下拉报价与面板实价一致。
+ * 始终默认落到该模型支持的最低清晰度档位（480 < 720 < 1080 < 2k < 4k），
+ * 避免强行默认 720P，且与下拉框里展示的最低档单价保持一致。
  */
 export function videoModelDefaultResolution(model: string): string | undefined {
+    const cap = videoModelCapability(model);
+    if (cap && cap.resolutions.length > 0) {
+        return cap.resolutions[0];
+    }
     const name = model.includes("::") ? model.slice(model.lastIndexOf("::") + 2) : model;
     const variant = catalogVariant(name);
-    const capability = variant?.capabilities;
-    if (!capability) return undefined;
-    const resField = capability.fields?.resolution;
+    const resField = variant?.capabilities?.fields?.resolution;
     const explicitDefault = typeof resField?.default === "string"
         ? normalizeResolutionTier(resField.default)
         : "";
-    if (explicitDefault) return explicitDefault;
-    if (capability.billingUnit === "second" && variant) {
-        const cap = catalogVideoCapability(variant);
-        if (cap && cap.resolutions.length > 1) return cap.resolutions[0];
-    }
-    return undefined;
+    return explicitDefault || undefined;
 }
 
 export const DEFAULT_VIDEO_RATIO = "9:16";
